@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
-from . import access, auth, db, o2d_reports, whatsapp
+from . import access, auth, db, memtrim, o2d_reports, whatsapp
 
 log = logging.getLogger("daily_reports")
 IST = ZoneInfo("Asia/Kolkata")
@@ -110,12 +110,14 @@ def generate_batch(day: date, now: datetime, batch: str) -> tuple[list[dict], li
                             "ON CONFLICT (report_date, person_name) DO UPDATE SET order_count = EXCLUDED.order_count, pdf = EXCLUDED.pdf, "
                             "generated_at = now() RETURNING report_key", (day, person, len(rows), pdf))
                 key = cur.fetchone()["report_key"]
+            del pdf     # stored above; do not keep it while the next person's report is built
             persons.append({"person": person, "orders": len(rows), "cartage": sum(float(r.get("cartage") or 0) for r in rows)})
             stored.append({"key": key, "title": f"Delivery - {person}", "orders": len(rows), "kind": None})
     stored += generate_reports(day, now, spec["kinds"])
     if spec.get("extra"):
         from . import daily_extra_reports      # imported here: attendance (which daily_extra_reports uses) imports this module
         stored += daily_extra_reports.generate(day, now)
+    memtrim.trim()      # the PDFs are stored; hand the memory they used back to the system
     return persons, stored
 
 
