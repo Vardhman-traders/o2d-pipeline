@@ -1,4 +1,4 @@
-# ruff: noqa: F811
+# ruff: noqa: F811, E501
 """Setup > Export & Delete: one Excel per dashboard in a zip; delete removes completed orders and Payments entries only (open orders and
 every other dashboard stay), only after a preview and the confirmation word."""
 import io
@@ -63,3 +63,21 @@ def test_delete_removes_completed_orders_keeps_open_ones_and_needs_the_word(clie
         assert cur.fetchone()[0] >= 2                                         # members are never touched
         cur.execute("SELECT count(*) FROM admin_audit_log WHERE action = 'data.delete_all'")
         assert cur.fetchone()[0] == 1
+
+
+def test_photo_info_for_the_backup_note_is_admin_only_and_never_shows_keys(client, db_conn, seed, monkeypatch):
+    admin, shop = login(client, db_conn, "admin"), login(client, db_conn, "shop")
+    assert client.get("/admin/data/photo-info", headers=shop).status_code == 403
+    for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"):
+        monkeypatch.delenv(k, raising=False)
+    off = client.get("/admin/data/photo-info", headers=admin).json()
+    assert off["configured"] is False and off["bucket"] == "" and off["endpoint"] == ""
+    monkeypatch.setenv("R2_ACCOUNT_ID", "acct123")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "AKIA-SECRET-KEY-ID")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "super-secret-value")
+    monkeypatch.setenv("R2_BUCKET", "my-bucket")
+    on = client.get("/admin/data/photo-info", headers=admin).json()
+    assert on["configured"] is True and on["bucket"] == "my-bucket" and on["endpoint"] == "https://acct123.r2.cloudflarestorage.com"
+    text = str(on)
+    assert "super-secret-value" not in text and "AKIA-SECRET-KEY-ID" not in text            # keys are never sent to the page
+    assert isinstance(on["modules"], list) and on["files"] >= 0

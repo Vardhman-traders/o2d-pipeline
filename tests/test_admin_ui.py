@@ -291,27 +291,26 @@ def test_admin_home_screen_and_navigation(base_url):
         page.click("#tileSetup")
         expect(page.locator(".module-tabs .subtab")).to_have_text(
             [re.compile(p) for p in (
-                r"^Members$", r"^Import$", r"^Dropdown values$",
+                r"^Members$", r"^Dropdown values$",
                 r"^Access & permissions( \(\d+\))?$",   # carries a count while requests are waiting
-                r"^Weekly off$", r"^Module settings$", r"^WhatsApp$", r"^Export & Delete$")])
+                r"^Weekly off$", r"^Module settings$", r"^WhatsApp$", r"^Order changes$", r"^Data$")])
         page.locator(".module-tabs .subtab", has_text="Dropdown values").click()
         expect(page.locator("#rc_table")).to_be_visible(timeout=8000)
         page.locator(".module-tabs .subtab", has_text="Access & permissions").click()
-        expect(page.locator("#hubExplainer")).to_contain_text("Can this person open this page at all?")
-        expect(page.locator("#hubExplainer")).to_contain_text("what may this role see or change")
-        expect(page.locator("#accessMatrix")).to_have_count(0)                     # every table starts closed
-        page.locator("#secPages > .collapse-head").click()
-        expect(page.locator("#accessMatrix")).to_be_visible(timeout=8000)          # page access
-        page.locator("#secPages > .collapse-head").click()
-        expect(page.locator("#accessMatrix")).to_be_hidden()                       # closes again
+        expect(page.locator("#hubExplainer")).to_contain_text("Who can do what")
+        expect(page.locator("#areaMatrix")).to_be_visible(timeout=8000)  # By role opens first
+        page.locator("#secPerson > .collapse-head").click()
+        expect(page.locator("#areaPerson")).to_be_visible(timeout=8000)             # One person
         if page.locator("#secRequests > .collapse-head").get_attribute("aria-expanded") == "false":
-            page.locator("#secRequests > .collapse-head").click()                  # (it opens by itself when requests are waiting)
+            page.locator("#secRequests > .collapse-head").click()  # (opens by itself when requests wait)
         expect(page.locator("#hubRequests")).to_be_visible()                       # requests, same page
+        expect(page.locator("#hubPermissions table")).to_have_count(0)             # the O2D order rules start closed
+        page.locator("#secOrderRules > .collapse-head").click()
         page.locator("#secPermissions > .collapse-head").click()
         expect(page.locator("#hubPermissions table").first).to_be_visible(timeout=8000)   # role permissions, same page
         page.locator("#secView > .collapse-head").click()
         expect(page.locator("#hubViewAccess")).to_contain_text("EA", timeout=8000)         # view access
-        page.locator(".module-tabs .subtab", has_text="Import").click()
+        page.locator(".module-tabs .subtab", has_text="Data").click()                # Import comes first
         expect(page.locator("#templateXlsxBtn")).to_be_visible(timeout=8000)
         expect(page.locator("#templateBtn")).to_be_visible()
         assert "Activity log" not in page.content()

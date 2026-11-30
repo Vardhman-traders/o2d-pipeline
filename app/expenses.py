@@ -68,6 +68,11 @@ def _can_write(user):
     access.require_edit(user, *PAGES)
 
 
+def _may_delete(user) -> bool:
+    """Delete an entry for good: the admin, or a person given "Regular expenses: delete for good"."""
+    return access.can_use(user, "pay_expense_delete")
+
+
 def _signed(kind: str, amount) -> float:
     return float(amount) if kind == "Topup" else -float(amount)
 
@@ -104,7 +109,7 @@ def _entry(r: dict, today: date, user, level: str, running: float | None = None,
     mine_today = r["created_by_key"] == user["user_key"] and r["created_at"].astimezone(mc.IST).date() == today
     allowed = r["voided_at"] is None and (level == "manage" or void_any or mine_today)
     return {"key": r["entry_key"], "no": r["entry_no"], "date": r["entry_date"].isoformat(), "account": r["account_name"], "kind": r["kind"],
-            "spentById": r["spent_by_id"] or "", "canEdit": allowed, "canDelete": user["role"] == "admin",
+            "spentById": r["spent_by_id"] or "", "canEdit": allowed, "canDelete": _may_delete(user),
             "amount": float(r["amount"]), "category": r["category_name"] or "", "spentBy": r["spent_by"] or "", "paidTo": r["paid_to"] or "",
             "description": r["description"] or "", "enteredBy": r["created_by"] or "", "enteredAt": mc.iso(r["created_at"]),
             "voided": r["voided_at"] is not None, "voidReason": r["void_reason"] or "", "voidedBy": r["voided_by"] or "",
@@ -333,8 +338,8 @@ def edit_entry(entry_key: int, body: EditIn, user=Depends(ANY)):
 @router.delete("/entries/{entry_key}")
 def delete_entry(entry_key: int, user=Depends(ANY)):
     """Administrator only: remove an entry for good (cancelling keeps it on the statement; this does not). What it held is kept in the audit log."""
-    if user["role"] != "admin":
-        raise HTTPException(403, "Only an administrator can delete an entry. Cancel it instead.")
+    if not _may_delete(user):
+        raise HTTPException(403, "Only an administrator, or someone given \"delete for good\", can delete an entry. Cancel it instead.")
     with db.cursor() as cur:
         cur.execute(ENTRY_SQL + " WHERE e.entry_key = %s FOR UPDATE OF e", (entry_key,))
         e = cur.fetchone()

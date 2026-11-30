@@ -461,7 +461,7 @@ def insert_order(body: OrderIn, user, *, check_fields: bool = True, shop_advance
 @app.patch("/orders/{sl_no}")
 def update_order(sl_no: int, body: OrderPatch, archived: Optional[bool] = Query(default=None),
                   user=Depends(ANY_ORDER_ROLE_OR_ADMIN)):
-    return save_order(sl_no, body, archived, user, allow_closed=user["role"] == "admin")
+    return save_order(sl_no, body, archived, user, allow_closed=access.can_use(user, "o2d_manage"))
 
 
 def save_order(sl_no: int, body: OrderPatch, archived, user, allow_closed: bool = False, shop_advance: dict | None = None):
@@ -475,7 +475,7 @@ def save_order(sl_no: int, body: OrderPatch, archived, user, allow_closed: bool 
 
 
 CLOSED_MESSAGE = ("This order is closed (every stage is done), so it can no longer be edited here. "
-                  "Only an admin can change it, from Dashboard > All orders.")
+                  "Only an admin, or someone given \"Manage orders\", can change it, from Dashboard > All orders.")
 
 
 def is_closed(o: dict) -> bool:
@@ -534,7 +534,7 @@ def apply_order_update(cur, sl_no: int, body: OrderPatch, archived, user, allow_
     before = cur.fetchone()
     if not allow_closed and is_closed(before):   # a closed order is editable only by an admin from All orders (allow_closed)
         raise HTTPException(403, CLOSED_MESSAGE)
-    if before.get("amount_locked_at") and user["role"] != "admin":
+    if before.get("amount_locked_at") and not access.can_use(user, "o2d_manage"):
         # Entered at the shop: saving a form that merely repeats the locked values is fine, changing them is not.
         for k in AMOUNT_FIELDS & set(fields):
             if fields[k] != before[k]:

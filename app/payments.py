@@ -111,7 +111,7 @@ def bootstrap(user=Depends(ANY)):
                     "FROM dim_txn_type ORDER BY sort_order, lower(type_name)")
         types = cur.fetchall()
     return {"ok": True, "role": role, "username": user["username"], "fullName": user["display_name"],
-            "canWrite": not access.is_view_only(user, *PAGES), "expenseLevel": expense_level(user),
+            "canWrite": not access.is_view_only(user, *PAGES), "expenseLevel": expense_level(user), "canManageTxn": _may_manage(user),
             "challan": user["role"] == "admin" or "pay_challan" in access.effective_access(user),
             "companies": companies, "paymentModes": [m["mode_name"] for m in modes],
             "pendingModes": [m["mode_name"] for m in modes if m["needs_approval"]],
@@ -396,7 +396,9 @@ def update_transaction(txn_no: str, body: TxnIn, user=Depends(ANY)):
             if not row:
                 return {"success": False, "message": "Entry not found — it may have been removed."}
             mine = row["owner"] == user["username"].lower()
-            if role == "Account" and row["status"] != "Pending" and not mine:
+            if access.can_use(user, "pay_txn_manage"):
+                pass            # "Manage transactions": any entry, approved or old
+            elif role == "Account" and row["status"] != "Pending" and not mine:
                 return {"success": False, "message": "This entry is Approved and belongs to another user. Only Admin can edit it."}
             if role == "Cashier":
                 if not mine:
@@ -418,6 +420,16 @@ def update_transaction(txn_no: str, body: TxnIn, user=Depends(ANY)):
 def _admin_only(user) -> None:
     if _user_gate(user) != "Admin":
         raise HTTPException(403, "Only an admin can do this.")
+
+
+def _may_manage(user) -> bool:
+    return access.can_use(user, "pay_txn_manage")
+
+
+def _admin_or_manager(user) -> None:
+    role = _user_gate(user)
+    if role != "Admin" and not _may_manage(user):
+        raise HTTPException(403, "Only an admin, or someone given \"Manage transactions\", can do this.")
 
 
 @router.get("/transactions/{txn_no}/order-change")
@@ -479,7 +491,7 @@ def delete_transaction(txn_no: str, user=Depends(ANY)):
     """Admin: remove an entry for good (an entry merged from O2D comes back on the Sales / Sales Return tab as "already merged", so it can be
     merged again). Recorded in the admin audit log."""
     from .admin import audit
-    _admin_only(user)
+    _admin_or_manager(user)
     with db.cursor() as cur:
         cur.execute(SELECT + " WHERE t.txn_no = %s FOR UPDATE OF t", (txn_no,))
         t = cur.fetchone()

@@ -1047,7 +1047,7 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('loginScreen').style.display = 'none';
   window.VT.boot('payments', function () {
     VT.run.withSuccessHandler(function (res) {
-      currentUser = { username: res.username, role: res.role, fullName: res.fullName, expenseLevel: res.expenseLevel || null, challan: !!res.challan };
+      currentUser = { username: res.username, role: res.role, fullName: res.fullName, expenseLevel: res.expenseLevel || null, challan: !!res.challan, canManageTxn: !!res.canManageTxn };
       window.PAY_CAN_WRITE = res.canWrite !== false;
       enterApp();
     }).login();
@@ -1093,7 +1093,7 @@ function handleLogin(){
   VT.run
     .withSuccessHandler(res => {
       if (res.success) {
-        currentUser = { username: res.username, role: res.role, fullName: res.fullName, expenseLevel: res.expenseLevel || null, challan: !!res.challan };
+        currentUser = { username: res.username, role: res.role, fullName: res.fullName, expenseLevel: res.expenseLevel || null, challan: !!res.challan, canManageTxn: !!res.canManageTxn };
         sessionStorage.setItem('vt_user', JSON.stringify(currentUser));
         enterApp();
       } else { errBox.textContent = res.message || 'Login failed.'; errBox.style.display = 'block'; }
@@ -2005,7 +2005,7 @@ function renderRows(rows){
 
     const isOwner = String(r.CreatedBy).toLowerCase() === String(currentUser.username).toLowerCase();
     let canEdit = false;
-    if      (currentUser.role === 'Admin')   { canEdit = true; }
+    if      (currentUser.role === 'Admin' || currentUser.canManageTxn) { canEdit = true; }   // Manage transactions: any entry
     else if (currentUser.role === 'Account') { canEdit = (r.Status === 'Pending') || isOwner; }
     else if (currentUser.role === 'Cashier') { canEdit = isOwner && r.IsToday; }
 
@@ -2024,7 +2024,7 @@ function renderRows(rows){
     if (canEdit) {
       actionParts.push(`<button class="btn btn-edit btn-sm" title="Edit" onclick="openEditModal('${esc(r.TxnID)}')">✏️</button>`);
     }
-    if (currentUser.role === 'Admin') {
+    if (currentUser.role === 'Admin' || currentUser.canManageTxn) {
       actionParts.push(`<button class="btn btn-reject btn-sm" title="Delete entry" onclick="deleteTxn('${esc(r.TxnID)}')">🗑</button>`);
     }
     const action = actionParts.length

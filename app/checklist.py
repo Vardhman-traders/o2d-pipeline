@@ -520,13 +520,21 @@ def set_active(checklist_key: int, body: ActiveIn, user=Depends(ANY)):
 
 
 @router.delete("/checklists/{checklist_key}")
-def delete(checklist_key: int, user=Depends(ANY)):
-    """Remove a checklist that nobody has acted on yet (typed by mistake). Otherwise stop it - the history stays."""
+def delete(checklist_key: int, force: bool = False, user=Depends(ANY)):
+    """Remove a checklist that nobody has acted on yet (typed by mistake). Otherwise stop it - the history stays - unless the person may
+    "delete with history" (the admin, or the page Checklist - Delete with history): then the page first shows how many marked items
+    would go (409 with `marked`) and repeats the request with force=true."""
     _need_manager(user)
     with db.cursor() as cur:
         cur.execute("SELECT count(*) AS n FROM fact_checklist_occurrence WHERE checklist_key = %s AND status <> 'Pending'", (checklist_key,))
-        if cur.fetchone()["n"]:
+        marked = cur.fetchone()["n"]
+        if marked and not access.can_use(user, "chk_delete"):
             raise HTTPException(409, "People have already marked items on this checklist, so it cannot be deleted. Stop it instead.")
+        if marked and not force:
+            raise HTTPException(409, f"This checklist has {marked} item(s) people already marked. Deleting it erases all of that history for good.",
+                                headers={"X-Marked-Items": str(marked)})
+        if marked:
+            cur.execute("DELETE FROM fact_checklist_occurrence WHERE checklist_key = %s", (checklist_key,))
         try:
             cur.execute("DELETE FROM dim_checklist WHERE checklist_key = %s RETURNING title", (checklist_key,))
         except pgerr.ForeignKeyViolation:
@@ -534,5 +542,5 @@ def delete(checklist_key: int, user=Depends(ANY)):
         row = cur.fetchone()
         if not row:
             raise HTTPException(404, "Checklist not found.")
-        audit(cur, user, "checklist.delete", row["title"])
+        audit(cur, user, "checklist.delete", row["title"], {"marked_items_erased": marked} if marked else None)
     return {"ok": True}

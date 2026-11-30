@@ -1083,8 +1083,15 @@
     }
     function chkRemove(i) {
       var c = window.chkRows[i];
-      if (!confirm('Delete "' + c.title + '"?\nIf anyone has already marked items on it, it cannot be deleted - stop it instead.')) return;
-      VT.run.withSuccessHandler(function () { showToast('Deleted.'); chkLoadManage(); }).withFailureHandler(onGenericError).chkDelete(c.key);
+      if (!confirm('Delete "' + c.title + '"?\nIf anyone has already marked items on it, it cannot be deleted - stop it instead (unless you hold "Delete with history").')) return;
+      VT.run.withSuccessHandler(function () { showToast('Deleted.'); chkLoadManage(); }).withFailureHandler(function (err) {
+        // someone may delete a checklist with history: the server says how many marked items would go; ask once more, with that warning
+        var m = err && err.message ? String(err.message) : '';
+        if (m.indexOf('erases all of that history') !== -1) {
+          if (!confirm('WARNING\n\n' + m + '\n\nDelete "' + c.title + '" and erase that history?')) return;
+          VT.run.withSuccessHandler(function () { showToast('Deleted, with its history.'); chkLoadManage(); }).withFailureHandler(onGenericError).chkDelete(c.key, true);
+        } else onGenericError(err);
+      }).chkDelete(c.key);
     }
     function chkOpts(list, blank) {
       return (blank ? '<option value="">' + blank + '</option>' : '') + list.map(function (o) {

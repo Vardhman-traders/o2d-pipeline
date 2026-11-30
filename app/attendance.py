@@ -665,6 +665,13 @@ def _punch_checks(emp: dict, attendance_key: int, kind: str, photo: bytes | None
         log.exception("the punch checks failed for attendance %s", attendance_key)
 
 
+def _real_flags(flags: str, rules: "Rules | None" = None) -> str:
+    """The flags that are warnings. "device" (same phone as a colleague) is one only when Setup > Module settings switches it on: the
+    office's own phone is normally used by everybody, so it is not a warning by default and is left out of every list."""
+    on = (rules or Rules()).device_check_on
+    return ",".join(f for f in (flags or "").split(",") if f and (f != "device" or on))
+
+
 def _reason_text(flags: str, status: str, score) -> str:
     parts = []
     if "face" in flags:
@@ -690,7 +697,8 @@ def get_punch_reviews(user, days=14):
                     "JOIN dim_att_employee e ON e.employee_key = a.employee_key LEFT JOIN dim_user ru ON ru.user_key = c.reviewed_by_user_key "
                     "WHERE c.flags <> '' AND a.work_date >= %s ORDER BY (c.review_result IS NOT NULL), a.work_date DESC, c.created_at DESC LIMIT 300",
                     (mc.today_ist() - timedelta(days=days),))
-        rows = cur.fetchall()
+        rules = Rules()
+        rows = [r for r in cur.fetchall() if _real_flags(r["flags"], rules)]
         cur.execute("SELECT employee_key, attachment_key FROM att_employee_face WHERE attachment_key IS NOT NULL AND employee_key = ANY(%s) ORDER BY face_key",
                     ([r["employee_key"] for r in rows] or [0],))
         refs: dict[int, list[int]] = {}
@@ -702,7 +710,7 @@ def get_punch_reviews(user, days=14):
         shot = r["photo_in_key"] if r["kind"] == "in" else r["photo_out_key"]
         at = r["check_in_time"] if r["kind"] == "in" else r["check_out_time"]
         out.append({"attendanceKey": r["attendance_key"], "kind": r["kind"], "name": r["employee_name"], "date": _dmy(r["work_date"]), "time": _to12h(_hhmm(at)),
-                    "reason": _reason_text(r["flags"], r["face_status"], r["face_score"]), "flags": r["flags"].split(","),
+                    "reason": _reason_text(_real_flags(r["flags"], rules), r["face_status"], r["face_score"]), "flags": _real_flags(r["flags"], rules).split(","),
                     "score": float(r["face_score"]) if r["face_score"] is not None else None, "photo": urls.get(shot, ""),
                     "reference": [urls.get(k, "") for k in refs.get(r["employee_key"], [])[:2]], "ip": r["client_ip"] or "",
                     "review": r["review_result"] or "", "reviewedBy": r["reviewed_by"] or "",
@@ -1062,10 +1070,12 @@ def get_today_attendance(user):
         with db.cursor() as cur:
             cur.execute("SELECT attendance_key, kind, face_status, face_score, flags, review_result FROM att_punch_check WHERE attendance_key = ANY(%s)",
                         ([r["attendance_key"] for r in rows],))
+            rules = Rules()
             for c in cur.fetchall():
+                real = _real_flags(c["flags"], rules)
                 checks.setdefault(c["attendance_key"], {})[c["kind"]] = {"face": c["face_status"], "score": float(c["face_score"]) if c["face_score"] is not None else None,
-                                                                          "flags": [f for f in c["flags"].split(",") if f], "review": c["review_result"] or "",
-                                                                          "reason": _reason_text(c["flags"], c["face_status"], c["face_score"])}
+                                                                          "flags": [f for f in real.split(",") if f], "review": c["review_result"] or "",
+                                                                          "reason": _reason_text(real, c["face_status"], c["face_score"])}
     for r, m in zip(rows, marked):
         m["attendanceKey"], m["checks"] = r["attendance_key"], checks.get(r["attendance_key"], {})
     seen = {r["employee_key"] for r in rows}
@@ -1409,6 +1419,46 @@ def delete_employee(user, name):
         if not cur.fetchone():
             return {"status": "error", "msg": "Employee not found"}
     return {"status": "ok"}
+
+
+def purge_employee(user, name, force=False):
+    """Delete a REMOVED employee for good. An employee with attendance or advance history is only deleted when `force` says the history
+    may go too (the page asks first and shows the counts). Written to the audit log."""
+    with db.cursor() as cur:
+        cur.execute("SELECT employee_key, employee_name, is_active FROM dim_att_employee WHERE lower(btrim(employee_name)) = lower(btrim(%s))",
+                    (str(name or ""),))
+        emp = cur.fetchone()
+        if not emp:
+            return {"status": "error", "msg": "Employee not found"}
+        if emp["is_active"]:
+            return {"status": "error", "msg": "Remove the employee first; only a removed employee can be deleted for good."}
+        key = emp["employee_key"]
+        cur.execute("SELECT count(*) AS n FROM fact_attendance WHERE employee_key = %s", (key,))
+        days = cur.fetchone()["n"]
+        cur.execute("SELECT count(*) AS n FROM fact_att_advance WHERE employee_key = %s", (key,))
+        advances = cur.fetchone()["n"]
+        if (days or advances) and not force:
+            return {"status": "has_history", "attendance": days, "advances": advances, "name": emp["employee_name"]}
+        cur.execute("SELECT attachment_key FROM att_employee_face WHERE employee_key = %s AND attachment_key IS NOT NULL "
+                    "UNION SELECT photo_in_key FROM fact_attendance WHERE employee_key = %s AND photo_in_key IS NOT NULL "
+                    "UNION SELECT photo_out_key FROM fact_attendance WHERE employee_key = %s AND photo_out_key IS NOT NULL", (key, key, key))
+        files = [r["attachment_key"] for r in cur.fetchall()]
+        cur.execute("DELETE FROM fact_attendance WHERE employee_key = %s", (key,))       # their punch checks go with it
+        cur.execute("DELETE FROM fact_att_advance WHERE employee_key = %s", (key,))
+        cur.execute("DELETE FROM dim_att_employee WHERE employee_key = %s", (key,))       # their face photos and work places go with it
+        objects = []
+        if files:
+            cur.execute("DELETE FROM file_attachment WHERE attachment_key = ANY(%s) RETURNING object_key", (files,))
+            objects = [r["object_key"] for r in cur.fetchall()]
+        cur.execute("INSERT INTO admin_audit_log (admin_user_key, admin_username, action, target, details) VALUES (%s, %s, 'attendance.purge_employee', %s, %s)",
+                    (user["user_key"], user["username"], emp["employee_name"], Json({"attendance_days": days, "advances": advances, "files": len(objects)})))
+    if objects and attachments.configured():
+        for object_key in objects:
+            try:
+                attachments.storage().delete_object(Bucket=attachments._bucket(), Key=object_key)
+            except Exception:
+                log.exception("could not remove a file of the deleted employee")
+    return {"status": "ok", "name": emp["employee_name"], "attendance": days, "advances": advances}
 
 
 def set_employee_pin(user, name, pin):
@@ -1781,6 +1831,7 @@ OWNER = {
     "setEmployeePlaces": lambda u, a: set_employee_places(u, a[1], a[2] if len(a) > 2 else []),
     "addEmployee": lambda u, a: add_employee(u, a[1], a[2] if len(a) > 2 else ""),
     "deleteEmployee": lambda u, a: delete_employee(u, a[1]),
+    "purgeEmployee": lambda u, a: purge_employee(u, a[1], len(a) > 2 and bool(a[2])),
     "getHolidays": lambda u, a: get_holidays(u, a[1] if len(a) > 1 else None),
     "addHoliday": lambda u, a: add_holiday(u, a[1], a[2] if len(a) > 2 else ""),
     "deleteHoliday": lambda u, a: delete_holiday(u, a[1]),
@@ -1796,7 +1847,7 @@ OWNER = {
 
 @router.post("/owner/rpc")
 def owner_rpc(body: RpcIn, user=Depends(OWNER_DEP)):
-    if body.action in ("correctAttendance", "deleteAttendance", "manualCheckout", "setEmployeeSalary", "addAdvancePayment", "deleteAdvance", "addEmployee", "deleteEmployee", "setEmployeePIN", "setEmployeePlaces", "addHoliday", "deleteHoliday"):
+    if body.action in ("correctAttendance", "deleteAttendance", "manualCheckout", "setEmployeeSalary", "addAdvancePayment", "deleteAdvance", "addEmployee", "deleteEmployee", "purgeEmployee", "setEmployeePIN", "setEmployeePlaces", "addHoliday", "deleteHoliday"):
         access.require_edit(user, OWNER_PAGE)
     if body.action in ("reviewPunch", "addEmployeeFace", "deleteEmployeeFace"):
         access.require_edit(user, OWNER_PAGE)
