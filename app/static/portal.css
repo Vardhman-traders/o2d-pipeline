@@ -500,7 +500,8 @@ th.sorted .sort-arrow, th.sorted .sort-btn { opacity: 1; color: var(--accent); }
 .picker-items .subtab[aria-selected="true"] { background: var(--accent); }
 
 /* Setup: a section that opens and closes from its heading (Access & permissions, WhatsApp) */
-.collapse-group { display: grid; gap: 10px; margin-top: 14px; }
+.collapse-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-top: 14px; }   /* minmax(0,..): a wide table scrolls inside its box instead of widening the page */
+.collapse, .collapse-body { min-width: 0; }
 .collapse { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
 .collapse + .collapse { margin-top: 10px; }
 .collapse-head { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; background: none; border: 0; padding: 14px 18px;
@@ -524,3 +525,11 @@ th.sorted .sort-arrow, th.sorted .sort-btn { opacity: 1; color: var(--accent); }
 .mark-attendance-icon { font-size: 34px; line-height: 1; }
 .login-or { display: flex; align-items: center; gap: 10px; margin: 14px 0 6px; color: var(--ink-2); font-size: 13px; }
 .login-or::before, .login-or::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
+
+/* Setup > Access & permissions: areas and levels */
+#areaMatrix .group-row th, #areaPersonTable .group-row th, #levelGuideTable .group-row th { background: var(--wash, #eef2ff); text-align: left; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; }
+.level-select { min-width: 0; width: 100%; max-width: 190px; font-size: 13px; padding: 5px 6px; }
+#areaMatrix { min-width: 0; width: max-content; }
+#areaMatrix th, #areaMatrix td { padding: 6px 8px; }
+#areaMatrix td:not(:first-child) { min-width: 128px; }
+#panel .table-wrap.matrix-scroll { max-width: 100%; }

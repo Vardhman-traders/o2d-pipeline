@@ -35,6 +35,7 @@ def list_challans(date_from: str = Query(default=""), date_to: str = Query(defau
     enabled = attachments.configured()
     can_write = not access.is_view_only(user, PAGE)
     is_admin = user["role"] == "admin"
+    manager = access.can_use(user, "pay_challan_manage")
     out = []
     for r in rows[:MAX_ROWS]:
         url = ""
@@ -44,7 +45,7 @@ def list_challans(date_from: str = Query(default=""), date_to: str = Query(defau
         out.append({"key": r["challan_key"], "date": r["challan_date"].isoformat(), "reference": r["reference"] or "", "note": r["note"] or "",
                     "uploadedBy": r["uploaded_by"] or "", "uploadedAt": r["uploaded_at"].astimezone(mc.IST).strftime("%d-%m-%Y %H:%M"),
                     "url": url, "isPdf": r["content_type"] == "application/pdf",
-                    "canEdit": is_admin or (can_write and r["uploaded_by_user_key"] == user["user_key"]), "canDelete": is_admin})
+                    "canEdit": is_admin or manager or (can_write and r["uploaded_by_user_key"] == user["user_key"]), "canDelete": is_admin or manager})
     return {"ok": True, "enabled": enabled, "today": mc.today_ist().isoformat(), "canWrite": can_write,
             "truncated": len(rows) > MAX_ROWS, "rows": out}
 
@@ -130,8 +131,8 @@ def edit(key: int, body: EditIn, user=Depends(access.require_page(PAGE))):
     try:
         with db.cursor() as cur:
             row = _load(cur, key)
-            if user["role"] != "admin" and row["uploaded_by_user_key"] != user["user_key"]:
-                raise HTTPException(403, "Only the admin or the person who uploaded this challan can edit it.")
+            if user["role"] != "admin" and row["uploaded_by_user_key"] != user["user_key"] and not access.can_use(user, "pay_challan_manage"):
+                raise HTTPException(403, "Only the admin, someone given \"Manage challans\", or the person who uploaded this challan can edit it.")
             cur.execute("UPDATE fact_challan_upload SET challan_date_key = %s, reference = %s, note = %s, attachment_key = COALESCE(%s, attachment_key) "
                         "WHERE challan_key = %s", (mc.date_key(day), ref, note, new_file, key))
             _audit(cur, user, "challan.edit", key, {"before": {"date_key": row["challan_date_key"], "reference": row["reference"], "note": row["note"]},
@@ -151,7 +152,9 @@ def edit(key: int, body: EditIn, user=Depends(access.require_page(PAGE))):
 
 
 @router.delete("/{key}")
-def delete(key: int, user=Depends(auth.require_roles("admin"))):
+def delete(key: int, user=Depends(access.require_page(PAGE))):
+    if not access.can_use(user, "pay_challan_manage"):
+        raise HTTPException(403, "Only an admin, or someone given \"Manage challans\", can delete a challan.")
     with db.cursor() as cur:
         row = _load(cur, key)
         cur.execute("DELETE FROM fact_challan_upload WHERE challan_key = %s", (key,))

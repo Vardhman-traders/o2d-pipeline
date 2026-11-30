@@ -320,7 +320,7 @@ def export_xlsx(date_from: date, date_to: date, viewer=Depends(access.require_pa
     ws.auto_filter.ref = ws.dimensions
 
     s = wb.create_sheet("Summary")
-    lines = [("Period", f"{date_from:%d-%b-%Y} to {date_to:%d-%b-%Y}"), ("Orders", summary["orders"]),
+    lines = [("Period", f"{date_from:%d-%b-%Y} to {date_to:%d-%b-%Y}"), ("Orders (excluding cancelled)", summary["orders"]),
              ("Cancelled", summary["cancelled"]), ("Delivered", summary["delivered"]),
              ("Fully closed", summary["closed"]), ("Amount received (Rs)", float(summary["amount_received"])),
              ("Cartage (Rs)", float(summary["cartage"])),

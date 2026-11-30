@@ -9,6 +9,7 @@ Delete  - removes every completed order (Closed or Cancelled, archived ones too)
 """
 import io
 import logging
+import os
 import zipfile
 from datetime import date, datetime
 
@@ -169,6 +170,20 @@ def _counts(cur) -> tuple[list[dict], int, int]:
     cur.execute(f"SELECT count(*) AS n FROM order_attachments WHERE order_key IN {COMPLETED_ORDERS}")
     files = cur.fetchone()["n"]
     return out, kept, files
+
+
+@router.get("/photo-info")
+def photo_info(admin=Depends(ADMIN)):
+    """For the Data tab's "back up your photos" note: is photo storage set up, which bucket, and how much is in it (by module).
+    Only names and counts - the access keys are never shown."""
+    with db.cursor() as cur:
+        cur.execute("SELECT module, count(*) AS n, COALESCE(sum(size_bytes), 0) AS bytes FROM file_attachment GROUP BY module ORDER BY module")
+        rows = cur.fetchall()
+    configured = attachments.configured()
+    return {"configured": configured, "bucket": os.environ.get("R2_BUCKET", "") if configured else "",
+            "endpoint": f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com" if configured else "",
+            "files": sum(r["n"] for r in rows), "bytes": int(sum(r["bytes"] for r in rows)),
+            "modules": [{"module": r["module"], "files": r["n"], "bytes": int(r["bytes"])} for r in rows]}
 
 
 @router.get("/delete-preview")

@@ -41,6 +41,15 @@ def _need_edit(user, *pages: str):
         raise HTTPException(403, "You have view-only access to this page, so you cannot save changes here.")
     raise HTTPException(403, access.NO_ACCESS_MESSAGE)
 ADMIN_ONLY = auth.require_roles("admin")
+
+
+def _admin_or_order_manager(user=Depends(auth.current_user)):
+    """The admin, or a person given "O2D - Manage orders" (full, not View only): the All orders > Edit power."""
+    if user.get("must_change_password"):
+        raise HTTPException(403, "Password change required. POST /auth/change-password first.")
+    if not access.can_use(user, "o2d_manage"):
+        raise HTTPException(403, "Not allowed for your role.")
+    return user
 MAX_ROWS = 200
 MAX_ADVANCE = Decimal("99999999.99")
 MAX_BULK = 100       # most orders one "Mark done" may save at once
@@ -265,7 +274,7 @@ def _write(user, sl_no: int, payload: dict, archived: bool | None = None, allow_
     if any(k.endswith("_key") and v is None for k, v in payload.items()):
         return {"ok": True, "success": False, "message": UNKNOWN_VALUE}
     try:
-        row = main.save_order(sl_no, main.OrderPatch(**payload), archived, user, allow_closed=allow_closed or user["role"] == "admin",
+        row = main.save_order(sl_no, main.OrderPatch(**payload), archived, user, allow_closed=allow_closed or access.can_use(user, "o2d_manage"),
                               shop_advance=shop_advance)   # an admin may change an order at any stage
     except HTTPException as e:
         return {"ok": True, "success": False, "message": str(e.detail)}
@@ -531,7 +540,9 @@ def _kanban(request: Request, per_stage: int, user):
     stages = [{"name": s, "count": counts.get(s, 0), "orders": columns.get(s, [])} for s in STAGES]
     if chosen and UNDER_PROCESSING in chosen:
         stages.append({"name": UNDER_PROCESSING, "count": under_processing_count, "orders": columns.get(UNDER_PROCESSING, [])})
-    return {"ok": True, "total": sum(counts.values()), "selected": chosen or [], "underProcessing": under_processing_count,
+    # cancelled orders are not active orders, so they are left out of the total (the Cancelled card still shows them)
+    return {"ok": True, "total": sum(n for stage, n in counts.items() if stage != "Cancelled"),
+            "selected": chosen or [], "underProcessing": under_processing_count,
             "stages": stages}
 
 
@@ -961,7 +972,7 @@ def _bulk_save(user, items: list[tuple[int, dict]]) -> dict:
         with db.cursor() as cur:
             for sl, patch in patches:
                 try:
-                    done.append((sl, *main.apply_order_update(cur, sl, patch, None, user, allow_closed=user["role"] == "admin")))
+                    done.append((sl, *main.apply_order_update(cur, sl, patch, None, user, allow_closed=access.can_use(user, "o2d_manage"))))
                 except HTTPException as e:
                     raise _BulkRefused(f"Sl {sl}: {e.detail}")
     except _BulkRefused as e:
@@ -1128,7 +1139,7 @@ def _admin_bill_series(sl_no: int, form: Form) -> str | None:
 
 
 @router.put("/orders/{sl_no}/admin")
-def update_admin(sl_no: int, form: Form, archived: bool = False, user=Depends(ADMIN_ONLY)):
+def update_admin(sl_no: int, form: Form, archived: bool = False, user=Depends(_admin_or_order_manager)):
     p = _shop_payload(form, _lookup_rows("channels"), _lookup_rows("submission-types"))
     p = {k: v for k, v in p.items() if v is not None}  # admin edits only what was filled in
     if form.dcNo is not None:

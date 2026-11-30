@@ -183,6 +183,8 @@ def editable_fields_for_user(user) -> set:
         return set(ALL_ORDER_FIELDS)
     from . import access
     held = access.effective_access(user)
+    if held.get("o2d_manage") == "edit":     # "O2D - Manage orders": every field, like an admin
+        return set(ALL_ORDER_FIELDS)
     out: set = set()
     for page, screen_role in PAGE_FIELD_ROLE.items():
         if held.get(page) == "edit":

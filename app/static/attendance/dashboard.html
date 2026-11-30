@@ -641,7 +641,7 @@ body{font-family:'Plus Jakarta Sans',sans-serif;background:linear-gradient(160de
       </div>
       <div id="holList" style="margin-top:.8rem"></div>
     </div>
-    <div class="card">
+    <div class="card" id="empListCard">
       <div class="card-title">👥 All Employees</div>
       <div class="card-sub" id="empCountSub">Loading…</div>
       <div class="search-row">
@@ -815,25 +815,33 @@ function loadReviews(){
 }
 function faceThumb(url,label){
   if(!url) return '';
-  return '<a href="'+escH(url)+'" target="_blank" rel="noopener" style="text-align:center;font-size:.65rem;color:#6b7280;text-decoration:none"><img src="'+escH(url)
-    +'" style="height:96px;width:96px;object-fit:cover;border-radius:10px;border:1px solid #e2e8f0;display:block"><span>'+label+'</span></a>';
+  return '<a href="'+escH(url)+'" target="_blank" rel="noopener" title="'+escH(label)+'" style="text-align:center;font-size:.6rem;color:#6b7280;text-decoration:none"><img src="'+escH(url)
+    +'" style="height:52px;width:52px;object-fit:cover;border-radius:8px;border:1px solid #e2e8f0;display:block"></a>';
 }
+var REVIEW_OPEN=null;   // null = not chosen yet: open while something waits, closed when nothing does
+function toggleReviews(){ REVIEW_OPEN=!reviewsOpen(); renderReviews(REVIEW_PENDING); }
+var REVIEW_PENDING=0;
+function reviewsOpen(){ return REVIEW_OPEN===null ? REVIEW_PENDING>0 : REVIEW_OPEN; }
 function renderReviews(pending){
   var card=document.getElementById('reviewCard'); if(!card) return;
   if(!REVIEWS.length){ card.style.display='none'; card.innerHTML=''; return; }
-  var h='<div class="card-title">⚠️ Attendance to review <span class="pill '+(pending?'red':'green')+'">'+pending+' waiting</span></div>'
-    +'<div class="card-sub">Selfie employee jaisi nahi lagi, wahi photo pehle use hui, ya wahi phone doosre employee ke liye use hua. Dekh kar mark karo — punch phir bhi count hota hai.</div>';
+  REVIEW_PENDING=pending; var open=reviewsOpen();
+  var h='<div class="card-title" style="cursor:pointer;user-select:none;margin-bottom:0" onclick="toggleReviews()" role="button" tabindex="0" aria-expanded="'+(open?'true':'false')+'">'
+    +'⚠️ Attendance to review <span class="pill '+(pending?'red':'green')+'">'+pending+' waiting</span>'
+    +'<span class="fold-arrow" style="margin-left:auto;color:#64748b;transition:transform .15s;'+(open?'':'transform:rotate(-90deg)')+'">▾</span></div>';
+  if(!open){ card.innerHTML=h; card.style.display='block'; return; }
+  h+='<div class="card-sub" style="margin:.25rem 0 .4rem">Selfie employee jaisi nahi lagi, ya wahi photo pehle use hui. Dekh kar mark karo — punch phir bhi count hota hai.</div>';
   var doneShown=0;
   REVIEWS.forEach(function(it){
     if(it.review){ if(doneShown>=6) return; doneShown++; }
     var verdict=it.review==='ok'?'<span class="pill green">✔ It is them'+(it.reviewedBy?' — '+escH(it.reviewedBy):'')+'</span>'
       :it.review==='not_same'?'<span class="pill red">✖ Not the same person'+(it.reviewedBy?' — '+escH(it.reviewedBy):'')+'</span>':'';
-    var btns=(!it.review&&IS_ADMIN)?'<div style="margin-top:.4rem"><button class="btn btn-sm btn-green" onclick="doReview('+it.attendanceKey+',\''+it.kind+'\',\'ok\')">✔ It is them</button> '
-      +'<button class="btn btn-sm btn-danger" onclick="doReview('+it.attendanceKey+',\''+it.kind+'\',\'not_same\')">✖ Not the same person</button></div>':'';
-    h+='<div style="display:flex;gap:.7rem;flex-wrap:wrap;align-items:flex-start;padding:.7rem 0;border-top:1px solid #f1f5f9;'+(it.review?'opacity:.65':'')+'">'
+    var btns=(!it.review&&IS_ADMIN)?'<span style="white-space:nowrap"><button class="btn btn-sm btn-green" onclick="doReview('+it.attendanceKey+',\''+it.kind+'\',\'ok\')">✔ It is them</button> '
+      +'<button class="btn btn-sm btn-danger" onclick="doReview('+it.attendanceKey+',\''+it.kind+'\',\'not_same\')">✖ Not them</button></span>':'';
+    h+='<div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;padding:.35rem 0;border-top:1px solid #f1f5f9;'+(it.review?'opacity:.65':'')+'">'
       +faceThumb(it.photo,'This '+(it.kind==='in'?'check-in':'check-out'))+faceThumb(it.reference[0],'Reference')+faceThumb(it.reference[1],'Reference')
-      +'<div style="flex:1;min-width:200px"><strong>'+escH(it.name)+'</strong> <span style="color:#6b7280;font-size:.8rem">'+(it.kind==='in'?'Check-in':'Check-out')+' '+escH(it.time)+' · '+escH(it.date)+'</span>'
-      +'<div style="color:#b45309;font-size:.82rem;margin-top:.2rem">'+escH(it.reason)+'</div>'+(verdict?'<div style="margin-top:.3rem">'+verdict+'</div>':'')+btns+'</div></div>';
+      +'<div style="flex:1;min-width:190px;font-size:.84rem"><strong>'+escH(it.name)+'</strong> <span style="color:#6b7280;font-size:.76rem">'+(it.kind==='in'?'Check-in':'Check-out')+' '+escH(it.time)+' · '+escH(it.date)+'</span>'
+      +'<div style="color:#b45309;font-size:.78rem">'+escH(it.reason)+'</div>'+(verdict?'<div style="margin-top:.15rem">'+verdict+'</div>':'')+'</div>'+btns+'</div>';
   });
   card.innerHTML=h; card.style.display='block';
 }
@@ -1493,7 +1501,7 @@ function renderEmpList(){
   for(var i=0;i<filtered.length;i++){
     var e=filtered[i];
     var pill=e.active?'<span class="pill green">Active</span>':'<span class="pill gray">Removed</span>';
-    var action=e.active?'<button class="btn btn-sm btn-danger" onclick="doDeleteEmployee(\''+escH(e.name)+'\')">🗑️ Remove</button>':'<button class="btn btn-sm btn-ghost" onclick="doReactivate(\''+escH(e.name)+'\',\''+escH(e.role||'')+'\')">↩️ Restore</button>';
+    var action=e.active?'<button class="btn btn-sm btn-danger" onclick="doDeleteEmployee(\''+escH(e.name)+'\')">🗑️ Remove</button>':'<button class="btn btn-sm btn-ghost" onclick="doReactivate(\''+escH(e.name)+'\',\''+escH(e.role||'')+'\')">↩️ Restore</button> <button class="btn btn-sm btn-danger" title="Delete this removed employee for good" onclick="doPurgeEmployee(\''+escH(e.name)+'\')">❌ Delete</button>';
     var pl=(e.places&&e.places.length)?escH(e.places.join(', ')):'<span style="color:#94a3b8">Any work place</span>';
     var plBtn=e.active?' <button class="btn btn-sm btn-ghost" onclick="openPlaces(\''+ALL_EMPS.indexOf(e)+'\')">📍 Edit</button>':'';
     var fc=(e.faces?'<span class="pill green">📷 '+e.faces+'</span>':'<span class="pill red">None</span>')+(e.active?' <button class="btn btn-sm btn-ghost" onclick="openFaces('+ALL_EMPS.indexOf(e)+')">📷 Photos</button>':'');
@@ -1577,6 +1585,21 @@ function doDeleteEmployee(name){
     .withSuccessHandler(function(r){ if(r.status==='unauthorized'){logout();return;} if(r.status==='ok'){toast('🗑️ Removed: '+name,'ok');loadEmployeeList();loadActiveEmployees();} else{toast('❌ '+(r.msg||'Failed'),'err');} })
     .withFailureHandler(function(){toast('Connection error','err');})
     .deleteEmployee(PWD,name);
+}
+function doPurgeEmployee(name,force){
+  if(!force && !confirm('Delete "'+name+'" for good?\nThis cannot be undone.')) return;
+  VT.run
+    .withSuccessHandler(function(r){
+      if(r.status==='unauthorized'){logout();return;}
+      if(r.status==='has_history'){
+        if(confirm('"'+name+'" has '+r.attendance+' attendance day(s) and '+r.advances+' advance(s) on record.\n\nDeleting also erases all of that history (it will no longer count in reports or salary).\n\nDelete everything for good?')) doPurgeEmployee(name,true);
+        return;
+      }
+      if(r.status==='ok'){ toast('❌ Deleted: '+name,'ok'); loadEmployeeList(); loadActiveEmployees(); }
+      else { toast('❌ '+(r.msg||'Failed'),'err'); }
+    })
+    .withFailureHandler(function(){toast('Connection error','err');})
+    .purgeEmployee(PWD,name,!!force);
 }
 function doReactivate(name,role){
   VT.run
@@ -1916,7 +1939,7 @@ function doSetPIN(){
 
 /* ─── COLLAPSIBLE CARDS: click a card's heading to fold / unfold everything under it (Monthly, Advance and Streak) ─── */
 (function(){
-  var cards=document.querySelectorAll('#v-report .card, #v-streak .card, #v-advance .card');
+  var cards=document.querySelectorAll('#v-report .card, #v-streak .card, #v-advance .card, #holidayCard, #empListCard');
   for(var i=0;i<cards.length;i++){
     var c=cards[i], title=c.querySelector(':scope > .card-title'); if(!title) continue;
     var body=document.createElement('div'); body.className='card-body';
@@ -1928,6 +1951,7 @@ function doSetPIN(){
     title.onclick=flip;
     title.onkeydown=function(ev){ if(ev.key==='Enter'||ev.key===' '){ ev.preventDefault(); this.click(); } };
     title.setAttribute('aria-expanded','true');
+    if(c.id==='holidayCard'||c.id==='empListCard'){ c.classList.add('folded'); title.setAttribute('aria-expanded','false'); }   // long lists: closed until opened
   }
 })();
 

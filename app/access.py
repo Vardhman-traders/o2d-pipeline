@@ -42,6 +42,8 @@ PAGES: dict[str, tuple[str, str]] = {
     **{s["page"]: ("O2D Portal", s["page_label"]) for s in O2D_SCREENS},
     "o2d_missing_entry": ("O2D Portal", "O2D - Enter a missing bill number (click it)"),
     "o2d_reports": ("O2D Portal", "O2D - Reports (PDF downloads)"),
+    "o2d_manage": ("O2D Portal", "O2D - Manage orders (on top of the screens: edit ANY field of ANY order, including a closed one, from Dashboard > "
+                                 "All orders; cannot delete an order; the admin always can; View only = no)"),
     # ---- Payments (the role the old script gave a login - Cashier / Account - is now simply which pages a person holds)
     "pay_cashier": ("Payments", "Payments - Cashier (enter and edit own entries for today)"),
     "pay_account": ("Payments", "Payments - Account (see all entries, approve or reject, edit pending)"),
@@ -50,6 +52,12 @@ PAGES: dict[str, tuple[str, str]] = {
     "pay_expense_manage": ("Payments", "Payments - Regular expenses manager (also add money to the account and void wrong entries)"),
     "pay_expense_void": ("Payments", "Payments - Regular expenses: cancel anyone's entry (on top of Regular expenses; cancels a wrong entry of any person or "
                                      "day, but cannot add money to the account; the admin always can; View only = no)"),
+    "pay_txn_manage": ("Payments", "Payments - Manage transactions (on top of Account: edit any entry, approved or old, and delete an entry for good; "
+                                   "every change is logged; the admin always can; View only = no)"),
+    "pay_expense_delete": ("Payments", "Payments - Regular expenses: delete for good (on top of the manager level; removes an entry completely, "
+                                       "logged; the admin always can; View only = no)"),
+    "pay_challan_manage": ("Payments", "Payments - Manage challans (on top of Upload challan: edit anyone's challan and delete a challan; logged; "
+                                       "the admin always can; View only = no)"),
     # ---- Delegation
     "deleg_mine": ("Delegation", "Delegation - My tasks"),
     "deleg_week": ("Delegation", "Delegation - My week (planned vs actual)"),
@@ -62,6 +70,8 @@ PAGES: dict[str, tuple[str, str]] = {
     "chk_manage": ("Checklist", "Checklist - Manager (create, edit, assign and stop checklists, see everyone's)"),
     "chk_edit": ("Checklist", "Checklist - Edit anyone's items (on top of My checklist: see everyone's list and mark Done / Not Done / re-open items "
                               "given to other people; the admin always can; View only = no)"),
+    "chk_delete": ("Checklist", "Checklist - Delete with history (on top of Manager: delete a checklist even after items were marked, which erases "
+                                "those records; a warning is shown first; the admin always can; View only = no)"),
     # ---- Purchase report
     "po_godown": ("Purchase", "Purchase - Godown entries"),
     "po_shop": ("Purchase", "Purchase - Shop entries"),
@@ -71,6 +81,8 @@ PAGES: dict[str, tuple[str, str]] = {
     "decor_staff": ("VT Decor", "VT Decor - Staff (own clients, payments, expenses, photos, quotations)"),
     "decor_edit": ("VT Decor", "VT Decor - Edit & delete (on top of Staff or Owner: delete payments, expenses, items and photos, revise the contract "
                                "amount, mark Completed / Active, on the clients the person can see; the admin always can; View only = no)"),
+    "decor_all": ("VT Decor", "VT Decor - See all data (on top of Staff or Owner: sees every client, payment, expense, quotation and photo, the Staff "
+                              "view and GP & profit, VIEW ONLY - cannot change anyone else's clients; the ledger stays admin-only)"),
     # ---- Attendance (the check-in page needs no sign-in: it is a button on the login page, so it is not a page here)
     "att_owner": ("Attendance", "Attendance - Owner dashboard (today, reports, salary, advances, PINs, employees)"),
 }
@@ -95,6 +107,111 @@ ORDER_PAGES = ("o2d_overview", "o2d_shop", "o2d_godown", "o2d_shop_dispatch", "o
 MATRIX_ROLES = sorted(roles.ALL_ROLES - {"admin", "legacy"})
 
 NO_ACCESS_MESSAGE = "Access not provided for this page. Use “Request access” on the home screen to ask an admin."
+
+
+# ------------------------------------------------------------------ AREAS: the simple view of the pages above
+# One row per thing a person can be given. Each row is a short ladder of LEVELS; a level is just a set of the pages above, so the
+# stored settings (page_access, user_page_access) are exactly what they always were - this only presents them in a friendlier way.
+#   pages  = what choosing the level grants          core / within = how an existing setting is recognised as this level
+#            (default: exactly `pages`). A setting that matches no level is shown as "Custom" and is never changed.
+# view_only_ok: the pages of the area really stop saving for a person who holds them as "View only" (checked in the code of each screen).
+VIEW_ONLY_WORKS = frozenset({
+    "o2d_cartage", "o2d_cashier", "pay_cashier", "pay_account", "pay_challan", "pay_expense", "pay_expense_manage", "pay_expense_void",
+    "pay_txn_manage", "pay_expense_delete", "pay_challan_manage", "chk_mine", "chk_manage", "chk_edit", "chk_delete", "deleg_manage",
+    "deleg_edit", "po_godown", "po_shop", "po_all", "decor_staff", "decor_owner", "decor_edit", "decor_all", "att_owner",
+})
+
+
+def _lv(key, label, pages, help_, core=None, within=None):
+    return {"key": key, "label": label, "pages": list(pages), "help": help_,
+            "core": list(core if core is not None else pages), "within": list(within if within is not None else pages)}
+
+
+AREAS: list[dict] = [
+    {"key": "dashboard", "group": "Dashboard", "label": "Dashboard", "help": "The business overview and the list of all orders.", "levels": [
+        _lv("overview", "Overview", ["dashboard_overview"], "Sees the overview charts and numbers."),
+        _lv("orders", "Overview + All orders", ["dashboard_overview", "dashboard_orders"], "Also sees the list of all orders (read-only).")]},
+    *[{"key": "o2d_" + s["view"], "group": "O2D", "label": s["label"] + " screen", "help": "", "levels": [
+        _lv("use", "Use", [s["page"]], "Opens the screen and does its work (what they may fill in follows the O2D field rules).")]}
+      for s in O2D_SCREENS if s["page"] != "o2d_overview"],
+    {"key": "o2d_overview", "group": "O2D", "label": "Overview board", "help": "", "levels": [
+        _lv("use", "Use", ["o2d_overview"], "Sees the board of all orders by stage.")]},
+    {"key": "o2d_missing", "group": "O2D", "label": "Enter a missing bill number", "help": "", "levels": [
+        _lv("use", "Use", ["o2d_missing_entry"], "Can enter an order for a missing bill number.")]},
+    {"key": "o2d_reports", "group": "O2D", "label": "Reports (PDF downloads)", "help": "", "levels": [
+        _lv("use", "Use", ["o2d_reports"], "Can download the daily and pending reports.")]},
+    {"key": "o2d_manage", "group": "O2D", "label": "Manage orders", "help": "Power over orders beyond the screens above.", "levels": [
+        _lv("manage", "Manage", ["o2d_manage"], "Can edit ANY field of ANY order, including a closed one (this reopens it), from Dashboard > All orders. "
+                                               "Every change is logged. Cannot delete an order.")]},
+    {"key": "pay_txn", "group": "Payments", "label": "Transactions", "help": "Payment entries (money in and out).", "levels": [
+        _lv("cashier", "Cashier", ["pay_cashier"], "Enters entries; edits only their own entries of today."),
+        _lv("accounts", "Accounts", ["pay_account"], "Sees all entries, approves or rejects, edits pending ones."),
+        _lv("manage", "Manage", ["pay_account", "pay_txn_manage"], "Everything Accounts can, plus edit any entry (approved or old) and delete an entry for good. Logged.")]},
+    {"key": "pay_expense", "group": "Payments", "label": "Regular expenses", "help": "The petty-cash style expense book.", "levels": [
+        _lv("use", "Use", ["pay_expense"], "Records expenses, sees the balance; cancels or edits only their own entries of today."),
+        _lv("void", "Use + cancel anyone's", ["pay_expense", "pay_expense_void"], "Also cancels a wrong entry of any person or day (cannot add money to the account)."),
+        _lv("manage", "Manager", ["pay_expense_manage"], "Also adds money to the account and cancels or edits any entry.",
+            core=["pay_expense_manage"], within=["pay_expense_manage", "pay_expense", "pay_expense_void"]),
+        _lv("delete", "Manager + delete", ["pay_expense_manage", "pay_expense_delete"], "Also deletes an entry for good (logged).")]},
+    {"key": "pay_challan", "group": "Payments", "label": "Upload challan", "help": "Challan photos and PDFs.", "levels": [
+        _lv("use", "Use", ["pay_challan"], "Uploads challans and sees the list; edits only their own uploads."),
+        _lv("manage", "Manage", ["pay_challan", "pay_challan_manage"], "Also edits anyone's challan and deletes a challan. Logged.")]},
+    {"key": "delegation", "group": "Delegation", "label": "Delegation (tasks)", "help": "Tasks given to people and how they score.", "levels": [
+        _lv("use", "My tasks, week, scoreboard", ["deleg_mine", "deleg_week", "deleg_scoreboard"], "Sees and does their own tasks."),
+        _lv("manage", "Manager", ["deleg_mine", "deleg_week", "deleg_scoreboard", "deleg_manage"], "Also assigns, reviews and follows up everyone's tasks."),
+        _lv("edit", "Manager + edit tasks", ["deleg_mine", "deleg_week", "deleg_scoreboard", "deleg_manage", "deleg_edit"],
+            "Also changes a task's wording, person or deadline.")]},
+    {"key": "checklist", "group": "Checklist", "label": "Checklist", "help": "Recurring compliance and routine checklists.", "levels": [
+        _lv("use", "My checklist", ["chk_mine", "chk_calendar"], "Marks their own items Done / Not Done."),
+        _lv("edit", "My checklist + everyone's", ["chk_mine", "chk_calendar", "chk_edit"], "Also sees and marks other people's items, and re-opens them."),
+        _lv("manage", "Manager", ["chk_mine", "chk_calendar", "chk_manage"], "Also creates, edits, assigns and stops checklists, and deletes one nobody has marked.",
+            core=["chk_manage"], within=["chk_mine", "chk_calendar", "chk_manage"]),
+        _lv("delete", "Manager + delete with history", ["chk_mine", "chk_calendar", "chk_manage", "chk_delete"],
+            "Also deletes a checklist after items were marked (erases those records; a warning is shown first).",
+            core=["chk_manage", "chk_delete"], within=["chk_mine", "chk_calendar", "chk_manage", "chk_delete"])]},
+    {"key": "purchase", "group": "Purchase", "label": "Purchase report", "help": "Purchase entries of the godown and the shop.", "levels": [
+        _lv("godown", "Godown entries", ["po_godown"], "Enters and sees the godown's purchases."),
+        _lv("shop", "Shop entries", ["po_shop"], "Enters and sees the shop's purchases."),
+        _lv("both", "Godown + Shop", ["po_godown", "po_shop"], "Both of the above."),
+        _lv("all", "All entries", ["po_all"], "Sees all entries together and edits or deletes them.")]},
+    {"key": "decor", "group": "VT Decor", "label": "VT Decor", "help": "Site-work clients, payments and profit.", "levels": [
+        _lv("staff", "Staff", ["decor_staff"], "Own clients: payments, expenses, photos, quotations."),
+        _lv("staff_edit", "Staff + edit and delete", ["decor_staff", "decor_edit"], "Also deletes payments, expenses, items and photos, revises the contract amount, marks Completed."),
+        _lv("owner", "Owner", ["decor_owner"], "Every client of their own, GP and profit, staff view, edit and delete.")]},
+    {"key": "decor_all", "group": "VT Decor", "label": "VT Decor: see all data", "help": "", "levels": [
+        _lv("all", "See all data", ["decor_all"], "Sees every client, payment, quotation and photo of everyone - view only; cannot change other people's clients.")]},
+    {"key": "attendance", "group": "Attendance", "label": "Attendance - owner dashboard", "help": "", "levels": [
+        _lv("owner", "Owner dashboard", ["att_owner"], "Today, reports, salary, advances, PINs and employees.")]},
+]
+AREA_BY_KEY = {a["key"]: a for a in AREAS}
+
+
+def area_pages(area: dict) -> set[str]:
+    return {p for lv in area["levels"] for p in lv["pages"]} | {p for lv in area["levels"] for p in lv["within"]}
+
+
+def area_view_only_ok(area: dict) -> bool:
+    return all(p in VIEW_ONLY_WORKS for p in area_pages(area))
+
+
+def detect_level(area: dict, held: dict[str, str]) -> dict:
+    """What a person / role holds in this area, as a level: {"level": "none" | <key> | "custom", "view_only": bool, "pages": [...]}.
+    `held` maps page -> "edit" / "view". Anything that is not exactly a level is "custom" (and is never changed by the page)."""
+    mine = {p: v for p, v in held.items() if p in area_pages(area)}
+    if not mine:
+        return {"level": "none", "view_only": False, "pages": []}
+    keys = set(mine)
+    for lv in area["levels"]:
+        if set(lv["core"]) <= keys <= set(lv["within"]):
+            views = {mine[p] for p in keys}
+            return {"level": lv["key"], "view_only": views == {"view"}, "pages": sorted(keys),
+                    "mixed": len(views) > 1}
+    return {"level": "custom", "view_only": False, "pages": sorted(keys)}
+
+
+def can_use(user, page_key: str) -> bool:
+    """The admin always; else holding the page with full (not View only) access - for the add-on "Manage" switches."""
+    return user["role"] == "admin" or effective_access(user).get(page_key) == "edit"
 
 
 def page_list() -> list[dict]:
@@ -327,6 +444,144 @@ def set_user_access(user_key: int, body: UserAccessIn, admin=Depends(ADMIN)):
         _audit(cur, admin, "access.user", f"{person['username']}:{body.page_key}",
                {"allowed": body.allowed, "view_only": body.view_only})
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ admin: the simple view (areas and levels)
+def _area_json(a: dict) -> dict:
+    return {"key": a["key"], "group": a["group"], "label": a["label"], "help": a["help"], "view_only_ok": area_view_only_ok(a),
+            "levels": [{"key": lv["key"], "label": lv["label"], "help": lv["help"], "pages": lv["pages"]} for lv in a["levels"]]}
+
+
+def _role_held(cur) -> dict[str, dict[str, str]]:
+    cur.execute("SELECT page_key, role FROM page_access")
+    out: dict[str, dict[str, str]] = {}
+    for r in cur.fetchall():
+        if r["page_key"] in PAGES:
+            out.setdefault(r["role"], {})[r["page_key"]] = "edit"
+    return out
+
+
+def ineffective_view_only(cur) -> list[dict]:
+    """People who were given a page as "View only" where the screen does not actually stop them saving (the setting does nothing there)."""
+    cur.execute("SELECT x.user_key, u.display_name, u.role, x.page_key FROM user_page_access x JOIN dim_user u ON u.user_key = x.user_key "
+                "WHERE x.allowed AND x.view_only AND u.password_hash <> %s ORDER BY lower(u.display_name), x.page_key", (auth.DISABLED_HASH,))
+    return [{"user_key": r["user_key"], "name": r["display_name"], "role": r["role"], "page_key": r["page_key"], "page": PAGES[r["page_key"]][1]}
+            for r in cur.fetchall() if r["page_key"] in PAGES and r["page_key"] not in VIEW_ONLY_WORKS]
+
+
+@router.get("/areas")
+def get_areas(admin=Depends(ADMIN)):
+    """The areas with their levels, and for every role the level it holds in each area (none / a level / custom)."""
+    with db.cursor() as cur:
+        held = _role_held(cur)
+        warn = ineffective_view_only(cur)
+    cells = {role: {a["key"]: detect_level(a, held.get(role, {})) for a in AREAS} for role in MATRIX_ROLES}
+    return {"areas": [_area_json(a) for a in AREAS], "roles": MATRIX_ROLES, "cells": cells, "ineffective_view_only": warn}
+
+
+class AreaRoleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: str
+    area: str
+    level: str      # "none" or a level key of the area
+
+
+@router.put("/areas/role")
+def set_area_role(body: AreaRoleIn, admin=Depends(ADMIN)):
+    area = AREA_BY_KEY.get(body.area)
+    if not area:
+        raise HTTPException(422, "Unknown area.")
+    if body.role not in MATRIX_ROLES:
+        raise HTTPException(422, "Unknown role.")
+    level = next((lv for lv in area["levels"] if lv["key"] == body.level), None)
+    if body.level != "none" and not level:
+        raise HTTPException(422, "Unknown level.")
+    wanted = set(level["pages"]) if level else set()
+    with db.cursor() as cur:
+        cur.execute("SELECT page_key FROM page_access WHERE role = %s", (body.role,))
+        before = {r["page_key"] for r in cur.fetchall()} & area_pages(area)
+        for page in before - wanted:
+            cur.execute("DELETE FROM page_access WHERE page_key = %s AND role = %s", (page, body.role))
+        for page in wanted - before:
+            cur.execute("INSERT INTO page_access (page_key, role) VALUES (%s, %s) ON CONFLICT DO NOTHING", (page, body.role))
+        _audit(cur, admin, "access.role_level", f"{body.role}:{body.area}", {"level": body.level, "before": sorted(before), "after": sorted(wanted)})
+        cur.execute("SELECT page_key FROM page_access WHERE role = %s", (body.role,))
+        now = {r["page_key"]: "edit" for r in cur.fetchall()}
+    return {"ok": True, "cell": detect_level(area, now)}
+
+
+@router.get("/areas/users/{user_key}")
+def get_areas_for_user(user_key: int, admin=Depends(ADMIN)):
+    """One person: in each area the level they actually hold, the level their role gives them, and whether they have an exception."""
+    person = user_by_key(user_key)
+    with db.cursor() as cur:
+        held_roles = _role_held(cur)
+        cur.execute("SELECT page_key FROM user_page_access WHERE user_key = %s", (user_key,))
+        exc = {r["page_key"] for r in cur.fetchall()}
+    mine = effective_access({"user_key": user_key, "role": person["role"]})
+    role_held = held_roles.get(person["role"], {})
+    out = {}
+    for a in AREAS:
+        out[a["key"]] = {"effective": detect_level(a, mine), "role": detect_level(a, role_held), "exception": bool(exc & area_pages(a))}
+    return {"user": {k: person[k] for k in ("user_key", "username", "display_name", "role")}, "areas": out}
+
+
+class AreaUserIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    area: str
+    level: str          # "same" (as the role), "none", or a level key
+    view_only: bool = False
+
+
+@router.put("/areas/users/{user_key}")
+def set_area_for_user(user_key: int, body: AreaUserIn, admin=Depends(ADMIN)):
+    """Make the person hold exactly this level in this area, by adding / removing exceptions on top of what their role gives.
+    "same" removes every exception in the area. Nothing outside the area is touched."""
+    area = AREA_BY_KEY.get(body.area)
+    if not area:
+        raise HTTPException(422, "Unknown area.")
+    person = user_by_key(user_key)
+    if person["role"] == "admin":
+        raise HTTPException(422, "An admin always has everything.")
+    level = next((lv for lv in area["levels"] if lv["key"] == body.level), None)
+    if body.level not in ("same", "none") and not level:
+        raise HTTPException(422, "Unknown level.")
+    if body.view_only and (not level or not area_view_only_ok(area)):
+        raise HTTPException(422, "'View only' does not stop saving in this area, so it cannot be chosen here.")
+    pages = area_pages(area)
+    with db.cursor() as cur:
+        role_held = set(_role_held(cur).get(person["role"], {})) & pages
+        if body.level == "same":
+            cur.execute("DELETE FROM user_page_access WHERE user_key = %s AND page_key = ANY(%s)", (user_key, sorted(pages)))
+        else:
+            wanted = set(level["pages"]) if level else set()
+            for page in pages:
+                cur.execute("DELETE FROM user_page_access WHERE user_key = %s AND page_key = %s", (user_key, page))
+                if page in wanted and (body.view_only or page not in role_held):
+                    cur.execute("INSERT INTO user_page_access (user_key, page_key, allowed, view_only, set_by_user_key) VALUES (%s,%s,true,%s,%s)",
+                                (user_key, page, bool(body.view_only), admin["user_key"]))
+                elif page not in wanted and page in role_held:
+                    cur.execute("INSERT INTO user_page_access (user_key, page_key, allowed, view_only, set_by_user_key) VALUES (%s,%s,false,false,%s)",
+                                (user_key, page, admin["user_key"]))
+        _audit(cur, admin, "access.user_level", f"{person['username']}:{body.area}", {"level": body.level, "view_only": body.view_only})
+    mine = effective_access({"user_key": user_key, "role": person["role"]})
+    return {"ok": True, "effective": detect_level(area, mine)}
+
+
+def snapshot_all() -> dict:
+    """Everything that decides what each person may do, as plain data - taken before and after a change and compared, to prove
+    nothing was relaxed or tightened: the pages they hold (and as View only?), the order fields they may edit, whether they see all orders."""
+    from . import config
+    with db.cursor() as cur:
+        cur.execute("SELECT user_key, username, role FROM dim_user ORDER BY username")
+        people = cur.fetchall()
+    out = {}
+    for u in people:
+        user = {"user_key": u["user_key"], "username": u["username"], "role": u["role"]}
+        out[u["username"]] = {"role": u["role"], "pages": dict(sorted(effective_access(user).items())),
+                              "order_fields": sorted(config.editable_fields_for_user(user)),
+                              "sees_all_orders": bool(config.can_view_all_orders(u["role"]))}
+    return out
 
 
 @router.get("/requests")

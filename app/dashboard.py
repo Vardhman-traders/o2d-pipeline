@@ -23,7 +23,7 @@ def _filter_clause(filters: dict | None, prefix: str = "") -> tuple[str, list]:
 
 
 HEADLINE_SQL = """
-SELECT count(*)                                                          AS orders,
+SELECT count(*) FILTER (WHERE stage <> 'Cancelled')                      AS orders,   -- cancelled orders are not counted (shown separately)
        count(*) FILTER (WHERE stage = 'Cancelled')                       AS cancelled,
        count(*) FILTER (WHERE material_delivery_datetime IS NOT NULL
                           AND stage <> 'Cancelled')                      AS delivered,
@@ -74,7 +74,7 @@ def build(date_from: date, date_to: date, filters: dict | None = None) -> dict:
             "previous": previous,
             "daily": _rows(cur, f"""
                 SELECT dd.full_date AS date, dd.is_monday_holiday AS holiday,
-                       count(v.order_key) AS orders,
+                       count(v.order_key) FILTER (WHERE v.stage <> 'Cancelled') AS orders,
                        count(v.order_key) FILTER (WHERE v.stage = 'Cancelled') AS cancelled,
                        avg(v.hours_to_deliver) AS avg_hours
                 FROM dim_date dd LEFT JOIN v_orders v ON v.order_date = dd.full_date{extra_v}

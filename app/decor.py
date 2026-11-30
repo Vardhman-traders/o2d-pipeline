@@ -26,7 +26,7 @@ from . import access, attachments, auth, db, module_admin, modcommon as mc, role
 router = APIRouter(prefix="/decor", tags=["decor"])
 ANY = auth.require_roles(*roles.ALL_ROLES)
 log = logging.getLogger("decor")
-OWNER_PAGE, STAFF_PAGE, EDIT_PAGE = "decor_owner", "decor_staff", "decor_edit"
+OWNER_PAGE, STAFF_PAGE, EDIT_PAGE, ALL_PAGE = "decor_owner", "decor_staff", "decor_edit", "decor_all"
 MONEY_FIELDS = ("rent", "salaries", "lift", "electricity", "marketing", "software", "ca_fees", "director_salaries", "guard",
                 "hidden", "other")
 READ_ACTIONS = {"getConfig", "getClients", "getClientDetail", "getItems", "getPaymentsList", "getExpensesList", "getAgingReport",
@@ -48,15 +48,17 @@ def _who(user) -> dict:
         raise HTTPException(403, "Password change required. POST /auth/change-password first.")
     held = access.effective_access(user)
     admin = user["role"] == "admin"
+    see_all = admin or ALL_PAGE in held     # "VT Decor - See all data" (Setup > Who sees which page): reads everything, changes nothing of anyone else's
     uname = user["username"].strip().lower()
     me = "owner" if admin else (uname if uname != "owner" else "owner~")   # "owner" is reserved for administrators
     if admin or OWNER_PAGE in held:
         edit = admin or held.get(OWNER_PAGE) == "edit"
-        return {"role": "owner", "me": me, "admin": admin, "edit": edit, "manage": edit, "name": user["display_name"]}
+        return {"role": "owner", "me": me, "admin": admin, "all": see_all, "edit": edit, "manage": edit, "name": user["display_name"]}
     if STAFF_PAGE in held:
         edit = held[STAFF_PAGE] == "edit"
         # "manage" = may delete / revise / change status; a staff member gets it from the page "VT Decor - Edit & delete" at full access
-        return {"role": uname, "me": me, "admin": False, "edit": edit, "manage": edit and held.get(EDIT_PAGE) == "edit", "name": user["display_name"]}
+        return {"role": uname, "me": me, "admin": False, "all": see_all, "edit": edit, "manage": edit and held.get(EDIT_PAGE) == "edit",
+                "name": user["display_name"]}
     raise HTTPException(403, access.NO_ACCESS_MESSAGE)
 
 
@@ -80,9 +82,17 @@ def _day(v) -> date:
     return mc.parse_date(v, "Date") or mc.today_ist()
 
 
-def _visible(who: dict, client: dict) -> bool:
-    """An administrator sees every client; anyone else only the clients they added or that were assigned to them."""
+def _mine(who: dict, client: dict) -> bool:
+    """May this person CHANGE the client? An administrator, or the person who added it / it was assigned to."""
     return who["admin"] or who["me"] in ((client["added_by"] or "").strip().lower(), (client["assigned_to"] or "").strip().lower())
+
+
+def _visible(who: dict, client: dict) -> bool:
+    """May this person SEE the client? Their own, and every client for an administrator or someone with "See all data"."""
+    return who["all"] or _mine(who, client)
+
+
+NOT_YOURS_MESSAGE = "You can see this client but only its own staff member or an admin can change it."
 
 
 def _client_row(cur, code: str) -> dict | None:
@@ -112,6 +122,8 @@ def _lock(who: dict, row: dict) -> None:
 def _need_open_client(cur, who, code) -> dict:
     """_need_client for every change (a Completed client refuses non-admins)."""
     row = _need_client(cur, who, code)
+    if not _mine(who, row):
+        raise HTTPException(403, NOT_YOURS_MESSAGE)
     _lock(who, row)
     return row
 
@@ -181,14 +193,14 @@ def get_config(user, who, p):
         modes = [r["mode_name"] for r in cur.fetchall()]
         cur.execute("SELECT expense_type_name FROM dim_decor_expense_type ORDER BY sort_order, lower(expense_type_name)")
         exp = [r["expense_type_name"] for r in cur.fetchall()]
-    staff = [{"id": "owner", "name": "Owner"}] if who["admin"] else [{"id": who["me"], "name": who["name"]}]   # nobody else's name
-    ids = (set(access.users_with_page(OWNER_PAGE)) | set(access.users_with_page(STAFF_PAGE))) if who["admin"] else set()
+    staff = [{"id": "owner", "name": "Owner"}] if who["all"] else [{"id": who["me"], "name": who["name"]}]   # nobody else's name, unless they may see all
+    ids = (set(access.users_with_page(OWNER_PAGE)) | set(access.users_with_page(STAFF_PAGE))) if who["all"] else set()
     if ids:
         with db.cursor() as cur:
             cur.execute("SELECT username, display_name FROM dim_user WHERE user_key = ANY(%s) ORDER BY lower(display_name)", (list(ids),))
             staff += [{"id": r["username"].strip().lower(), "name": r["display_name"]} for r in cur.fetchall()
                       if r["username"].strip().lower() != "owner"]
-    return {"ok": True, "role": who["role"], "name": who["name"], "admin": who["admin"], "edit": who["edit"], "manage": who["manage"],
+    return {"ok": True, "role": who["role"], "name": who["name"], "admin": who["admin"], "all": who["all"], "me": who["me"], "edit": who["edit"], "manage": who["manage"],
             "productTypes": [{"name": t["type_name"], "percent": t["percent_stages"],
                               "stages": [{"name": s["stage_name"], "pct": s["target_pct"]} for s in stages
                                          if s["product_type_key"] == t["type_key"]]} for t in types],
@@ -386,7 +398,7 @@ def get_client_detail(user, who, p):
     client = _client_obj(c, paid)
     client.update({"totalPaid": paid, "totalExpenses": spent, "balance": amount - paid, "grossProfit": paid - spent})
     return {"ok": True, "client": client, "payments": pays, "expenses": exps, "items": items, "stages": stages,
-            "revisions": revisions, "locked": c["status"] == "Completed" and not who["admin"]}
+            "revisions": revisions, "locked": c["status"] == "Completed" and not who["admin"], "readOnly": not _mine(who, c)}
 
 
 # ------------------------------------------------------------------ payments / expenses / items
@@ -443,6 +455,8 @@ def _own_row(cur, who, table: str, key_col: str, row_id, code) -> dict:
     r = cur.fetchone()
     if not r or not _visible(who, r):   # somebody else's row looks exactly like a missing one
         raise HTTPException(404, "Row not found")
+    if not _mine(who, r):
+        raise HTTPException(403, NOT_YOURS_MESSAGE)
     if r["client_code"] != str(code or "").strip():
         raise HTTPException(422, "Row does not belong to this client")
     _lock(who, r)
@@ -468,6 +482,8 @@ def edit_payment(user, who, p):
         r = cur.fetchone()
         if not r or not _visible(who, r):
             return {"ok": False, "msg": "Invalid row index"}
+        if not _mine(who, r):
+            return {"ok": False, "msg": NOT_YOURS_MESSAGE}
         if p.get("clientId") and r["client_code"] != str(p["clientId"]).strip():
             return {"ok": False, "msg": "Row does not belong to this client"}
         _lock(who, r)
@@ -575,6 +591,8 @@ def edit_expense(user, who, p):
         r = cur.fetchone()
         if not r or not _visible(who, r):
             return {"ok": False, "msg": "Invalid row index"}
+        if not _mine(who, r):
+            return {"ok": False, "msg": NOT_YOURS_MESSAGE}
         if p.get("clientId") and r["client_code"] != str(p["clientId"]).strip():
             return {"ok": False, "msg": "Row does not belong to this client"}
         _lock(who, r)
@@ -608,6 +626,8 @@ def delete_item(user, who, p):
         r = cur.fetchone()
         if not r or not _visible(who, r):
             return {"ok": False, "msg": "Invalid row index"}
+        if not _mine(who, r):
+            return {"ok": False, "msg": NOT_YOURS_MESSAGE}
         _lock(who, r)
         cur.execute("DELETE FROM fact_decor_item WHERE item_key = %s", (r["item_key"],))
     return {"ok": True}
@@ -705,6 +725,8 @@ def delete_photo(user, who, p):
         r = cur.fetchone()
         if not r or not _visible(who, r):
             return {"ok": False, "msg": "Photo not found"}
+        if not _mine(who, r):
+            return {"ok": False, "msg": NOT_YOURS_MESSAGE}
         _lock(who, r)
         cur.execute("DELETE FROM fact_decor_photo WHERE photo_key = %s", (r["photo_key"],))
         files = []
@@ -750,8 +772,15 @@ def get_monthly_collection(user, who, p):
     return {"ok": True, "monthly": monthly}
 
 
+# The three site groups of the GP screen: Active = clients being worked on; Completed = marked Completed (finished);
+# Inactive = Hidden (set aside / not pursued). "" = every site.
+GP_GROUPS = {"Active": "Active", "Completed": "Completed", "Inactive": "Hidden"}
+
+
 def get_gp_data(user, who, p):
     month, year = int(p.get("month") or 0), int(p.get("year") or 0)
+    group = str(p.get("siteStatus") or "").strip()
+    staff = str(p.get("staff") or "").strip().lower()
     with db.cursor() as cur:
         cur.execute(CLIENT_SQL)
         rows = cur.fetchall()
@@ -764,10 +793,15 @@ def get_gp_data(user, who, p):
             continue
         if month and year and (c["start_date"].month != month or c["start_date"].year != year):
             continue
+        if group in GP_GROUPS and c["status"] != GP_GROUPS[group]:
+            continue
+        if staff and (c["assigned_to"] or "").strip().lower() != staff:
+            continue
         got, out = paid.get(c["client_key"], 0.0), spent.get(c["client_key"], 0.0)
         gp = got - out
         sites.append({"clientId": c["client_code"], "name": c["client_name"], "revenue": _f(c["contract_amount"]), "paid": got,
-                      "expenses": out, "gp": gp, "gpPct": f"{gp / got * 100:.1f}" if got > 0 else "0.0", "productType": c["type_name"]})
+                      "expenses": out, "gp": gp, "gpPct": f"{gp / got * 100:.1f}" if got > 0 else "0.0", "productType": c["type_name"],
+                      "status": c["status"], "assignedTo": (c["assigned_to"] or "").strip().lower()})
     return {"ok": True, "sites": sites}
 
 
@@ -872,12 +906,12 @@ def save_quotation(user, who, p):
     return {"ok": True, "performaNo": no}
 
 
-def _quotation_row(cur, who, performa_no) -> dict:
+def _quotation_row(cur, who, performa_no, for_write: bool = True) -> dict:
     cur.execute("SELECT * FROM fact_decor_quotation WHERE performa_no = %s FOR UPDATE", (str(performa_no or "").strip(),))
     r = cur.fetchone()
     if not r:
         raise HTTPException(404, "That quotation was not found - it may have been deleted.")
-    if not (who["admin"] or (r["created_by"] or "") == who["me"]):
+    if not (who["admin"] or (r["created_by"] or "") == who["me"] or (who["all"] and not for_write)):
         raise HTTPException(403, "Access denied")
     return r
 
@@ -885,7 +919,7 @@ def _quotation_row(cur, who, performa_no) -> dict:
 def get_quotation(user, who, p):
     """One quotation in full (with its items) for viewing or editing: the person who made it, and the administrator."""
     with db.cursor() as cur:
-        r = _quotation_row(cur, who, p.get("performaNo"))
+        r = _quotation_row(cur, who, p.get("performaNo"), for_write=False)
     return {"ok": True, "performaNo": r["performa_no"], "createdBy": r["created_by"] or "", "client": r["client_name"] or "", "mobile": r["mobile"] or "",
             "addr": r["address"] or "", "gstin": r["gstin"] or "", "date": r["quote_date"] or "", "cgstPct": _f(r["cgst_pct"]), "sgstPct": _f(r["sgst_pct"]),
             "items": r["items"] if isinstance(r["items"], list) else []}
@@ -991,7 +1025,7 @@ def get_quotations(user, who, p):
                                   "date": r["quote_date"] or "", "subtotal": _f(r["subtotal"]), "cgstPct": _f(r["cgst_pct"]),
                                   "sgstPct": _f(r["sgst_pct"]), "grand": _f(r["grand_total"]), "rowIndex": r["quotation_key"],
                                   "status": r["status"], "clientId": r["client_code"] or ""}
-                                 for r in rows if who["admin"] or (r["created_by"] or "") == who["me"]]}
+                                 for r in rows if who["all"] or (r["created_by"] or "") == who["me"]]}
 
 
 ACTIONS = {

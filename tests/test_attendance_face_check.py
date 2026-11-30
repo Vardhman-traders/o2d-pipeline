@@ -127,6 +127,9 @@ def test_reference_photos_are_limited_and_can_be_deleted(client, db_conn, seed, 
 
 def test_the_same_phone_for_two_people_and_a_reused_photo_are_flagged(client, db_conn, seed, fake_faces, monkeypatch):
     monkeypatch.setenv("VT_PHOTO_DUPLICATE_CHECK", "on")
+    # the same-phone check is OFF unless the admin switches it on (the office phone is shared), so this test switches it on
+    admin = login(client, db_conn, "admin")
+    assert client.put("/admin/module-settings", json={"key": "att_device_check_on", "value": 1}, headers=admin).status_code == 200
     _employee(client, db_conn, "Face Phone One")
     _employee(client, db_conn, "Face Phone Two")
     assert _in(client, "Face Phone One", photo("ALICE-shared-phone-1"), device="shared-phone-aaaa")["status"] == "ok"
@@ -154,9 +157,9 @@ def test_the_checks_can_be_switched_off_in_setup(client, db_conn, seed, fake_fac
         assert _in(client, "Face Off", photo("OTHER-off"), device="phone-off-0000001")["status"] == "ok"
         face, _, flags, _, _, _ = _check(db_conn, "Face Off", "in")
         assert face == "unavailable" and flags == ""
-    finally:
-        for key in ("att_face_check_on", "att_device_check_on"):
-            client.put("/admin/module-settings", json={"key": key, "value": 1}, headers=admin)
+    finally:        # back to the standard values: the face check is on, the same-phone check is off
+        for key, standard in (("att_face_check_on", 1), ("att_device_check_on", 0)):
+            client.put("/admin/module-settings", json={"key": key, "value": standard}, headers=admin)
 
 
 def test_a_flagged_punch_reaches_the_admins_bell_and_the_group_message(client, db_conn, seed, monkeypatch):

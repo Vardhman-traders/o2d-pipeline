@@ -25,7 +25,7 @@ function openOrderEdit(row, options, onSaved) {
   const sel = (key) => [['', '-- no change --'], ...(options[key] || []).map((v) => [v, v])];
   formDialog({
     title: `Edit order ${row.dc_inv_no || row.sl_no}`, submitLabel: 'Save', after: photos,
-    extraButtons: [{ text: 'Delete order', danger: true, onClick: (dlg) => deleteOrder(row, (n) => { dlg.close(); onSaved(n); }) }],
+    extraButtons: S.user.role === 'admin' ? [{ text: 'Delete order', danger: true, onClick: (dlg) => deleteOrder(row, (n) => { dlg.close(); onSaved(n); }) }] : [],
     fields: [
       { name: 'orderRcvdDate', label: 'Order date', type: 'date', value: row.order_date },
       { name: 'dcNo', label: 'DC / Inv No', value: row.dc_inv_no || '' },
@@ -229,9 +229,10 @@ async function renderOrders(panel) {
       const head = h('tr', {}, ORDER_COLS.map(([k, l]) => h('th', { class: 'sortable' + (st.sort === k ? ' sorted' : ''), 'aria-sort': st.sort === k ? (st.dir === 'asc' ? 'ascending' : 'descending') : 'none' },
         h('button', { class: 'sort-btn', title: 'Sort by ' + l, 'data-sort': k,
           onclick: () => { st.dir = st.sort === k ? (st.dir === 'asc' ? 'desc' : 'asc') : (k === 'order_date' || k === 'sl_no' ? 'desc' : 'asc'); st.sort = k; st.offset = 0; load(); } },
-          l, h('span', { class: 'sort-arrow', 'aria-hidden': 'true', text: st.sort === k ? (st.dir === 'asc' ? ' ▲' : ' ▼') : ' ⇅' })))), h('th', { text: S.user.role === 'admin' ? 'Actions' : '' }));
+          l, h('span', { class: 'sort-arrow', 'aria-hidden': 'true', text: st.sort === k ? (st.dir === 'asc' ? ' ▲' : ' ▼') : ' ⇅' })))), h('th', { text: (S.user.role === 'admin' || (S.user.pages || []).includes('o2d_manage')) ? 'Actions' : '' }));
       const money = (v) => (v == null ? '' : fmtInt(v));
       const admin = S.user.role === 'admin';
+      const canEditOrders = admin || (S.user.pages || []).includes('o2d_manage');   // "O2D - Manage orders": edit any order, even a closed one
       const body = data.rows.map((r) => h('tr', { class: 'clickable-row', tabindex: '0', title: 'Open order details', onclick: () => openOrderDetail(r.sl_no),
         onkeydown: (e) => { if (e.key === 'Enter') openOrderDetail(r.sl_no); } },
         h('td', { text: r.sl_no }), h('td', { text: fmtDate(r.order_date) }), h('td', { text: r.dc_inv_no }),
@@ -241,7 +242,7 @@ async function renderOrders(panel) {
         h('td', { class: 'num', text: r.hours_to_deliver == null ? '' : fmtHours(r.hours_to_deliver) }),
         h('td', { class: 'row', style: 'gap:4px' },
           h('button', { class: 'btn small', text: 'View', onclick: (e) => { e.stopPropagation(); openOrderDetail(r.sl_no); } }),
-          admin ? h('button', { class: 'btn small', text: 'Edit', onclick: (e) => { e.stopPropagation(); openOrderEdit(r, options, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null,
+          canEditOrders ? h('button', { class: 'btn small', text: 'Edit', onclick: (e) => { e.stopPropagation(); openOrderEdit(r, options, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null,
           admin ? h('button', { class: 'btn small danger', text: 'Delete', onclick: (e) => { e.stopPropagation(); deleteOrder(r, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null)));
       const last = Math.min(st.offset + st.limit, data.total);
       const prev = h('button', { class: 'btn small', text: '‹ Previous', disabled: st.offset === 0 || null, onclick: () => { st.offset = Math.max(0, st.offset - st.limit); load(); } });
@@ -553,95 +554,124 @@ async function showOrderPhotos(slNo, body, canAdd) {
 // Two layers, kept apart on purpose: ACCESS decides which pages a person can open (the door); PERMISSIONS decide what a role may
 // do once inside the O2D screens (which fields it may edit, whether it may view all orders). Requests to open a page are decided here too.
 async function renderAccessHub(panel) {
-  const useCase = (icon, title, question, example) => h('div', { class: 'usecase' },
-    h('div', { class: 'usecase-title' }, h('span', { 'aria-hidden': 'true', text: icon }), h('strong', { text: title })),
-    h('p', { class: 'usecase-q', text: question }), h('p', { class: 'note', text: example }));
   const explainer = h('div', { class: 'card hub-explainer', id: 'hubExplainer' },
-    h('h2', { class: 'hub-title', text: 'How access and permissions work' }),
-    h('p', { class: 'note', text: 'Two separate controls. A person first needs access to a page (the door), and then their role’s permissions decide what they can do inside it. Click a heading below to open or close its table.' }),
-    h('div', { class: 'usecase-grid' },
-      useCase('🚪', 'Page access', 'Can this person open this page at all?',
-        'Example: the cashier role does not get the All orders page, so it never appears for them. Tick pages for a whole role, or add an exception for one person. A person who opens a page they cannot see can send a request, which you approve below.'),
-      useCase('✏️', 'Role permissions', 'Once inside, what may this role see or change?',
-        'Example: the shop role may set “Order via” and “Remarks” on an order but not “Payment status”. View-only roles such as accounts can see all orders only if you turn that on. Opening a page never grants editing.')));
-  // each body keeps its old id; its table is only fetched the first time its heading is opened (requests open by themselves when some are waiting)
-  const reqBody = h('div', { id: 'hubRequests' }), pageBody = h('div', { id: 'hubPages' });
-  const permBody = h('div', { id: 'hubPermissions' }), viewBody = h('div', { id: 'hubViewAccess' });
+    h('h2', { class: 'hub-title', text: 'Who can do what' }),
+    h('p', { class: 'note', text: 'Every person has a role (their job, such as Shop or Cashier). For each area below you choose a level for the role. Then, only if one person is different, you set an exception for that person. Admins always have everything, and Setup is admin-only.' }),
+    h('div', { id: 'levelGuide' }));
   const waiting = S.pendingRequests || 0;
+  const reqBody = h('div', { id: 'hubRequests' }), roleBody = h('div', { id: 'hubByRole' }), personBody = h('div', { id: 'hubByPerson' });
+  const permBody = h('div', { id: 'hubPermissions' }), viewBody = h('div', { id: 'hubViewAccess' });
+  const orderRules = h('div', { class: 'collapse-group' },
+    collapsible('secPermissions', 'What each role may fill in on an order', 'Which order fields each screen’s role may set. Changes apply immediately.',
+      permBody, { onOpen: () => renderFieldPermissions(permBody) }),
+    collapsible('secView', 'Who may see all orders (read-only)', 'Roles without their own order screen that may still look at every order.',
+      viewBody, { onOpen: () => renderViewAccess(viewBody) }));
   panel.replaceChildren(explainer,
     h('div', { class: 'collapse-group' },
       collapsible('secRequests', 'Requests waiting for a decision', 'People who opened a page they cannot see can ask for access. Approving gives that one person the page; colleagues in the same role are not affected.',
         reqBody, { open: waiting > 0, badge: waiting || null, onOpen: () => renderAccessRequests(reqBody) }),
-      collapsible('secPages', 'Who sees which page', 'The door: tick the pages each role opens by default, then add exceptions for one person.',
-        pageBody, { onOpen: () => renderAccess(pageBody) }),
-      collapsible('secPermissions', 'What each role can do inside the O2D screens', 'Which order fields each operating role may set. Changes apply immediately.',
-        permBody, { onOpen: () => renderFieldPermissions(permBody) }),
-      collapsible('secView', 'View access', 'Which roles without their own order screen may see all orders (read-only).',
-        viewBody, { onOpen: () => renderViewAccess(viewBody) })));
+      collapsible('secRoles', 'By role', 'Choose the level each role has in each area.', roleBody, { open: true, onOpen: () => renderAreasByRole(roleBody, explainer) }),
+      collapsible('secPerson', 'One person', 'Make one person different from their role.', personBody, { onOpen: () => renderAreasByPerson(personBody) }),
+      collapsible('secOrderRules', 'O2D order rules', 'Which order fields each role may edit, and who may look at all orders. Closed unless you need them.', orderRules)));
 }
 
-// ------------------------------------------------------------------ Setup > Access (who sees which page)
-async function renderAccess(panel) {
-  panel.replaceChildren(h('p', { class: 'note', text: 'Loading…' }));
-  let m, users;
-  try { [m, users] = await Promise.all([api('/admin/access/matrix'), api('/admin/users')]); }
-  catch (ex) { return panel.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
-  const have = new Set(m.granted.map((g) => g.page_key + '|' + g.role));
-  const toggle = async (page, role, cb) => {
-    cb.disabled = true;
-    try { await api('/admin/access/matrix', { method: 'PUT', body: { page_key: page, role, allowed: cb.checked } }); }
-    catch (ex) { cb.checked = !cb.checked; alert(ex.message); }
-    cb.disabled = false;
-  };
-  const matrix = h('div', { class: 'table-wrap matrix-scroll', tabindex: '0', role: 'region', 'aria-label': 'Page access by role (scrolls up, down, left and right)' }, h('table', { id: 'accessMatrix' },
-    h('thead', {}, h('tr', {}, h('th', { text: 'Page' }), ...m.roles.map((r) => h('th', { class: 'num', text: roleLabel(r) })))),
-    h('tbody', {}, m.pages.map((p) => h('tr', {}, h('td', { text: p.label }),
-      ...m.roles.map((r) => {
-        const cb = h('input', { type: 'checkbox', 'aria-label': `${roleLabel(r)} can open ${p.label}`, 'data-page': p.key, 'data-role': r });
-        cb.checked = have.has(p.key + '|' + r);
-        cb.addEventListener('change', () => toggle(p.key, r, cb));
-        return h('td', { class: 'num' }, cb);
-      }))))));
+// What every level allows, in words - built from the same list the server uses, so it cannot drift.
+function levelGuide(data) {
+  const rows = [];
+  let group = '';
+  data.areas.forEach((a) => {
+    if (a.group !== group) { group = a.group; rows.push(h('tr', { class: 'group-row' }, h('th', { colspan: '3', text: a.group }))); }
+    a.levels.forEach((lv, i) => rows.push(h('tr', {}, h('td', { text: i === 0 ? a.label : '' }), h('td', {}, h('strong', { text: lv.label })), h('td', { text: lv.help }))));
+  });
+  return collapsible('secLevels', 'What do the levels mean?', 'Every level, in plain words.',
+    h('div', { class: 'table-wrap' }, h('table', { id: 'levelGuideTable' }, h('thead', {}, h('tr', {}, h('th', { text: 'Area' }), h('th', { text: 'Level' }), h('th', { text: 'What the person can do' }))), h('tbody', {}, rows))));
+}
 
-  // one person at a time: each page is "like their role", always allowed, or blocked
-  const who = h('select', { id: 'accessPerson', 'aria-label': 'Choose a member' },
-    h('option', { value: '', text: 'Choose a member…' }),
+function viewOnlyWarning(list) {
+  if (!list || !list.length) return null;
+  return h('div', { class: 'card', id: 'viewOnlyWarning', style: 'border-left:4px solid var(--warn);margin-bottom:12px' },
+    h('strong', { text: 'Some "View only" settings do nothing today' }),
+    h('p', { class: 'note', text: 'These people were set to "View only" on a page where the screen does not actually stop them saving, so they can still make changes there. Nothing has been changed for them. Decide for each person whether that is what you want.' }),
+    h('ul', {}, list.map((w) => h('li', { text: `${w.name} (${roleLabel(w.role)}) - ${w.page}` }))));
+}
+
+async function renderAreasByRole(panel, explainer) {
+  panel.replaceChildren(h('p', { class: 'note', text: 'Loading\u2026' }));
+  let d;
+  try { d = await api('/admin/access/areas'); } catch (ex) { return panel.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
+  const guide = explainer && explainer.querySelector('#levelGuide');
+  if (guide) guide.replaceChildren(levelGuide(d));
+  const NONE = 'none';
+  const cell = (a, role) => {
+    const c = d.cells[role][a.key];
+    const sel = h('select', { 'aria-label': `${roleLabel(role)}: ${a.label}`, 'data-area': a.key, 'data-role': role, class: 'level-select' },
+      h('option', { value: NONE, text: 'No access', selected: c.level === NONE }),
+      ...a.levels.map((lv) => h('option', { value: lv.key, text: lv.label, title: lv.help, selected: c.level === lv.key })),
+      c.level === 'custom' ? h('option', { value: 'custom', text: 'Custom (unchanged)', selected: true, disabled: true, title: 'Holds: ' + c.pages.join(', ') }) : null);
+    sel.dataset.before = c.level;
+    sel.addEventListener('change', async () => {
+      sel.disabled = true;
+      try { await api('/admin/access/areas/role', { method: 'PUT', body: { role, area: a.key, level: sel.value } }); sel.dataset.before = sel.value; const cu = sel.querySelector('option[value="custom"]'); if (cu) cu.remove(); }
+      catch (ex) { sel.value = sel.dataset.before; alert(ex.message); }
+      sel.disabled = false;
+    });
+    return h('td', {}, sel);
+  };
+  const rows = [];
+  let group = '';
+  d.areas.forEach((a) => {
+    if (a.group !== group) { group = a.group; rows.push(h('tr', { class: 'group-row' }, h('th', { colspan: String(d.roles.length + 1), text: a.group }))); }
+    rows.push(h('tr', {}, h('td', { text: a.label, title: a.help || '' }), ...d.roles.map((r) => cell(a, r))));
+  });
+  panel.replaceChildren(...[
+    viewOnlyWarning(d.ineffective_view_only),
+    h('p', { class: 'note', text: 'Pick a level for each role in each area. "Custom (unchanged)" means that role holds a combination of pages that is not one of the levels; it stays exactly as it is until you choose a level for it.' }),
+    h('div', { class: 'table-wrap matrix-scroll', tabindex: '0', role: 'region', 'aria-label': 'Level of each role in each area (scrolls up, down, left and right)' },
+      h('table', { id: 'areaMatrix' }, h('thead', {}, h('tr', {}, h('th', { text: 'Area' }), ...d.roles.map((r) => h('th', { text: roleLabel(r) })))), h('tbody', {}, rows)))].filter(Boolean));
+}
+
+async function renderAreasByPerson(panel) {
+  panel.replaceChildren(h('p', { class: 'note', text: 'Loading\u2026' }));
+  let users;
+  try { users = await api('/admin/users'); } catch (ex) { return panel.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
+  const who = h('select', { id: 'areaPerson', 'aria-label': 'Choose a member' }, h('option', { value: '', text: 'Choose a member\u2026' }),
     ...users.filter((u) => !u.disabled && u.role !== 'admin').map((u) => h('option', { value: String(u.user_key), text: `${u.display_name} (${roleLabel(u.role)})` })));
-  const personBox = h('div', { style: 'margin-top:12px' });
-  const loadPerson = async () => {
-    if (!who.value) return personBox.replaceChildren();
-    personBox.replaceChildren(h('p', { class: 'note', text: 'Loading…' }));
-    try {
-      const d = await api('/admin/access/users/' + who.value);
-      const rows = d.pages.map((p) => {
-        const sel = h('select', { 'aria-label': 'Access to ' + p.label, 'data-page': p.key },
-          h('option', { value: 'default', text: 'Same as role (' + (p.role_default ? 'can open' : 'cannot open') + ')', selected: p.override == null }),
-          h('option', { value: 'allow', text: 'Always allow', selected: p.override === true && !p.view_only }),
-          h('option', { value: 'view', text: 'View only (cannot save or edit)', selected: p.override === true && !!p.view_only }),
-          h('option', { value: 'block', text: 'Block', selected: p.override === false }));
-        sel.addEventListener('change', async () => {
-          sel.disabled = true;
-          try { await api('/admin/access/users/' + who.value, { method: 'PUT', body: { page_key: p.key, allowed: sel.value === 'default' ? null : sel.value !== 'block', view_only: sel.value === 'view' } }); }
-          catch (ex) { alert(ex.message); loadPerson(); }
-          sel.disabled = false;
-        });
-        return h('tr', {}, h('td', { text: p.label }), h('td', {}, sel));
+  const box = h('div', { style: 'margin-top:12px' });
+  const label = (a, c) => (c.level === 'none' ? 'No access' : c.level === 'custom' ? 'Custom' : (a.levels.find((lv) => lv.key === c.level) || {}).label);
+  const load = async () => {
+    if (!who.value) return box.replaceChildren();
+    box.replaceChildren(h('p', { class: 'note', text: 'Loading\u2026' }));
+    let d, meta;
+    try { [d, meta] = await Promise.all([api('/admin/access/areas/users/' + who.value), api('/admin/access/areas')]); }
+    catch (ex) { return box.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
+    const rows = [];
+    let group = '';
+    meta.areas.forEach((a) => {
+      if (a.group !== group) { group = a.group; rows.push(h('tr', { class: 'group-row' }, h('th', { colspan: '3', text: a.group }))); }
+      const info = d.areas[a.key], eff = info.effective;
+      const current = !info.exception ? 'same' : eff.level === 'custom' ? 'custom' : eff.level === 'none' ? 'none' : eff.level + (eff.view_only ? ':view' : '');
+      const sel = h('select', { 'aria-label': `${d.user.display_name}: ${a.label}`, class: 'level-select' },
+        h('option', { value: 'same', text: `Same as role (${label(a, info.role)})`, selected: current === 'same' }),
+        h('option', { value: 'none', text: 'No access', selected: current === 'none' }),
+        ...a.levels.map((lv) => h('option', { value: lv.key, text: lv.label, title: lv.help, selected: current === lv.key })),
+        ...(a.view_only_ok ? a.levels.map((lv) => h('option', { value: lv.key + ':view', text: lv.label + ' - view only (cannot save)', selected: current === lv.key + ':view' })) : []),
+        current === 'custom' ? h('option', { value: 'custom', text: 'Custom (unchanged)', selected: true, disabled: true, title: 'Holds: ' + eff.pages.join(', ') }) : null);
+      sel.dataset.before = current;
+      sel.addEventListener('change', async () => {
+        sel.disabled = true;
+        const [level, view] = sel.value.split(':');
+        try { await api('/admin/access/areas/users/' + who.value, { method: 'PUT', body: { area: a.key, level, view_only: view === 'view' } }); sel.dataset.before = sel.value; const cu = sel.querySelector('option[value="custom"]'); if (cu) cu.remove(); }
+        catch (ex) { sel.value = sel.dataset.before; alert(ex.message); }
+        sel.disabled = false;
       });
-      personBox.replaceChildren(h('div', { class: 'table-wrap' }, h('table', {},
-        h('thead', {}, h('tr', {}, h('th', { text: 'Page' }), h('th', { text: 'Access for ' + d.user.display_name }))), h('tbody', {}, rows))));
-    } catch (ex) { personBox.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
+      rows.push(h('tr', {}, h('td', { text: a.label, title: a.help || '' }), h('td', { class: 'note', text: label(a, info.role) }), h('td', {}, sel)));
+    });
+    box.replaceChildren(...[viewOnlyWarning(meta.ineffective_view_only.filter((w) => String(w.user_key) === who.value)),
+      h('div', { class: 'table-wrap' }, h('table', { id: 'areaPersonTable' },
+        h('thead', {}, h('tr', {}, h('th', { text: 'Area' }), h('th', { text: 'Their role gives' }), h('th', { text: 'Access for ' + d.user.display_name }))), h('tbody', {}, rows)))].filter(Boolean));
   };
-  who.addEventListener('change', loadPerson);
-
-  panel.replaceChildren(
-    h('div', { class: 'card', style: 'margin-bottom:16px' },
-      h('p', { class: 'note', text: 'Tick the pages each role opens by default. Admins always open everything, and Setup is for admins only. As new modules are added, their pages appear here.' }),
-      h('p', { class: 'note', style: 'margin:6px 0 12px', text: 'Opening a page does not change what someone may do inside it: what a person can see and edit in the O2D screens still follows their role (the section below).' }),
-      matrix),
-    h('div', { class: 'card' },
-      h('h2', { style: 'font-size:15px;margin-bottom:6px', text: 'Exceptions for one person' }),
-      h('p', { class: 'note', style: 'margin-bottom:10px', text: 'Give one person a page their role does not have, block one they would normally get, or let them open a page as “View only” (they see everything on it but cannot save, enter or upload). Approved access requests show up here as “Always allow”.' }),
-      who, personBox));
+  who.addEventListener('change', load);
+  panel.replaceChildren(h('p', { class: 'note', text: 'Choose a person to see what they can do in each area. "Same as role" means no exception. Pick another level to make them different; the change applies at once.' }), who, box);
 }
 
 // ------------------------------------------------------------------ Setup > Access requests
@@ -1267,7 +1297,47 @@ async function renderWhatsApp(panel) {
 // ------------------------------------------------------------------ Setup > Export & Delete
 // Export: every dashboard's data, one Excel file each (zipped). Delete: everything except completed orders - always previewed first,
 // and only done after the confirmation word is typed.
-async function renderDataTools(panel) {
+// The Data tab: Import, Export & backup, and Clean-up (delete) in one place, at the end of Setup.
+const DATA_TABS = [['import', 'Import'], ['export', 'Export & backup'], ['cleanup', 'Clean-up (delete old data)']];
+async function renderData(panel, which) {
+  which = which || S.dataTab || 'import';
+  S.dataTab = which;
+  const holder = h('div');
+  const bar = h('div', { class: 'subtabs', role: 'tablist', 'aria-label': 'Data' }, DATA_TABS.map(([id, label]) => h('button', {
+    type: 'button', class: 'subtab' + (id === 'cleanup' ? ' danger-tab' : ''), role: 'tab', 'aria-selected': String(id === which), text: label,
+    onclick: () => renderData(panel, id) })));
+  panel.replaceChildren(h('p', { class: 'note', text: 'Everything about moving data in and out of the system. Import loads old data from Excel or CSV, Export & backup takes a copy out, and Clean-up permanently removes old data.' }), bar, holder);
+  if (which === 'import') return renderImport(holder);
+  return renderDataTools(holder, which);
+}
+
+// How to back up the photos: they live in private cloud storage, not in the Excel export.
+async function photoBackupCard() {
+  let d = null;
+  try { d = await api('/admin/data/photo-info'); } catch { /* the card still explains what to do */ }
+  const mb = (b) => (b / 1048576 >= 1024 ? (b / 1073741824).toFixed(2) + ' GB' : (b / 1048576).toFixed(1) + ' MB');
+  const where = d && d.configured
+    ? h('p', {}, 'Your photos are in the private storage bucket ', h('strong', { text: d.bucket }), ` (${fmtInt(d.files)} file(s), about ${mb(d.bytes)} in total). Address: `, h('code', { text: d.endpoint }), '.')
+    : h('p', { class: 'note', text: 'Photo storage is not set up on this server, so there are no photos to back up.' });
+  const modules = d && d.modules && d.modules.length
+    ? h('div', { class: 'table-wrap', style: 'max-width:420px;margin:8px 0' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { text: 'Photos of' }), h('th', { class: 'num', text: 'Files' }), h('th', { class: 'num', text: 'Size' }))),
+      h('tbody', {}, d.modules.map((m) => h('tr', {}, h('td', { text: m.module }), h('td', { class: 'num', text: fmtInt(m.files) }), h('td', { class: 'num', text: mb(m.bytes) }))))))
+    : null;
+  const code = (t) => h('pre', { style: 'white-space:pre-wrap;word-break:break-all;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin:6px 0;font-size:12.5px', text: t });
+  return h('div', { class: 'card', id: 'photoBackupCard', style: 'margin-bottom:16px' },
+    h('h2', { style: 'font-size:15px;margin-bottom:6px', text: 'How to back up the photos' }),
+    h('p', { class: 'msg error', role: 'note', text: 'The Excel export above does NOT contain any photos or challan files. They are stored separately, and nothing else keeps a copy.' }),
+    where, modules,
+    h('ol', { style: 'margin:8px 0 8px 18px;line-height:1.6' },
+      h('li', {}, h('strong', { text: 'Easiest: from Cloudflare. ' }), 'Sign in to Cloudflare, open R2, open your photo bucket and download the folders you need. Each folder is one part of the system: ', h('code', { text: 'orders' }), ' (order photos), ', h('code', { text: 'decor' }), ' (VT Decor), ', h('code', { text: 'challan' }), ' (uploaded challans), ', h('code', { text: 'attendance' }), ' (selfies and reference faces).'),
+      h('li', {}, h('strong', { text: 'Everything at once: on a computer with rclone or the AWS command line. ' }), 'Use the access key and secret that are saved on the server (Render > your service > Environment: ', h('code', { text: 'R2_ACCESS_KEY_ID' }), ' and ', h('code', { text: 'R2_SECRET_ACCESS_KEY' }), '). Then, for example:'),
+    ),
+    code('aws s3 sync s3://' + ((d && d.bucket) || 'YOUR_BUCKET') + ' ./photo-backup --endpoint-url ' + ((d && d.endpoint) || 'https://YOUR_ACCOUNT_ID.r2.cloudflarestorage.com')),
+    h('p', { class: 'note', text: 'Do this regularly (for example every month) and keep the copy on a different drive or cloud account than the server. Also keep a database backup (Render > your Postgres > Backups): the photo files are only useful together with the records that point to them. The access keys are never shown on this page; do not share them.' }),
+    h('p', { class: 'note', text: 'Clean-up (the third tab) deletes the photos of the completed orders it removes from the bucket for good. Back up first.' }));
+}
+
+async function renderDataTools(panel, which) {
   const exportMsg = h('span', { class: 'msg', role: 'status' });
   const exportBtn = h('button', { class: 'btn primary', id: 'exportAllBtn', text: '⬇ Export all dashboards (Excel, zipped)', onclick: async () => {
     exportBtn.disabled = true; exportMsg.className = 'msg'; exportMsg.textContent = 'Preparing the files…';
@@ -1305,13 +1375,17 @@ async function renderDataTools(panel) {
     previewBtn.disabled = false;
   } });
 
-  panel.replaceChildren(
-    h('div', { class: 'card', style: 'margin-bottom:16px' },
+  if (which === 'export') {
+    panel.replaceChildren(h('div', { class: 'card', style: 'margin-bottom:16px' },
       h('h2', { style: 'font-size:15px;margin-bottom:6px', text: 'Export' }),
       h('p', { class: 'note', style: 'margin-bottom:10px', text: 'One Excel file for each dashboard (O2D orders, Payments with expenses, Delegation with checklist, Purchase, VT Decor, Attendance), all in one zip.' }),
-      h('div', { class: 'row', style: 'gap:10px;align-items:center' }, exportBtn, exportMsg)),
-    h('div', { class: 'card' },
-      h('h2', { style: 'font-size:15px;margin-bottom:6px', text: 'Delete' }),
+      h('div', { class: 'row', style: 'gap:10px;align-items:center' }, exportBtn, exportMsg)));
+    panel.append(await photoBackupCard());
+    return;
+  }
+  panel.replaceChildren(
+    h('div', { class: 'card', style: 'border-left:4px solid var(--bad)' },
+      h('h2', { style: 'font-size:15px;margin-bottom:6px', text: 'Clean-up: delete old data' }),
       h('p', { class: 'note', style: 'margin-bottom:10px', text: 'Permanently removes every completed order (closed or cancelled, archived ones too) and every Payments entry from the database. Orders that are not completed are kept, and so is everything else (Delegation, Purchase, VT Decor, Attendance, members, dropdown lists, settings). You see exactly what will go before anything is deleted.' }),
       previewBtn, preview));
 }

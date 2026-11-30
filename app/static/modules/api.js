@@ -90,7 +90,7 @@
     chkCreate: function (body) { return ask('POST', '/checklist/checklists', body); },
     chkUpdate: function (key, body) { return ask('PUT', '/checklist/checklists/' + key, body); },
     chkSetActive: function (key, active) { return ask('POST', '/checklist/checklists/' + key + '/active', { active: active }); },
-    chkDelete: function (key) { return ask('DELETE', '/checklist/checklists/' + key); },
+    chkDelete: function (key, force) { return ask('DELETE', '/checklist/checklists/' + key + (force ? '?force=true' : '')); },
 
     // ---------------------------------------------------------------- Regular expenses (a tab of the Payments screen)
     expBootstrap: get('/payments/expenses/bootstrap'),

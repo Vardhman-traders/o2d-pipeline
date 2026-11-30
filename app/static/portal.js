@@ -336,10 +336,10 @@ const MODULES = {
     sections: [['overview', 'Overview', (p) => renderDashboard(p), 'dashboard_overview'],
       ['orders', 'All orders', (p) => renderOrders(p), 'dashboard_orders']] },
   setup: { title: 'Setup', icon: '⚙️', stateKey: 'setupTab',
-    sections: [['members', 'Members', (p) => renderMembers(p)], ['import', 'Import', (p) => renderImport(p)],
+    sections: [['members', 'Members', (p) => renderMembers(p)],
       ['lists', 'Dropdown values', (p) => renderReconcile(p)], ['access', 'Access & permissions', (p) => renderAccessHub(p)],
       ['schedule', 'Weekly off', (p) => renderWeeklyOff(p)], ['modsettings', 'Module settings', (p) => renderModuleSettings(p)], ['whatsapp', 'WhatsApp', (p) => renderWhatsApp(p)],
-      ['changes', 'Order changes', (p) => renderOrderChanges(p)], ['data', 'Export & Delete', (p) => renderDataTools(p)]] },
+      ['changes', 'Order changes', (p) => renderOrderChanges(p)], ['data', 'Data', (p) => renderData(p)]] },
 };
 const sectionsOf = (mod) => mod.sections.filter((sec) => !sec[3] || can(sec[3]));
 
@@ -850,11 +850,10 @@ function dashboardNodes(d) {
 
   // ---- the story: total -> cancelled / open / delivered, delivered -> awaiting receiving / closed
   const cancelled = hd.cancelled, delivered = hd.delivered, closed = hd.closed;
-  const open = hd.orders - cancelled - delivered;
+  const open = hd.orders - delivered;      // hd.orders already leaves out the cancelled ones
   const awaitingReceiving = delivered - closed;
 
   const topFunnel = funnel([
-    { label: 'Cancelled', value: cancelled, color: 'var(--bad)', onClick: () => drill({ title: 'Cancelled orders', params: { stage: 'Cancelled' } }) },
     { label: 'Still open (awaiting godown / dispatch)', value: open, color: 'var(--warn)', onClick: () => drill({ title: 'Open orders', params: { stage: 'Awaiting godown,Awaiting dispatch' } }) },
     { label: 'Delivered', value: delivered, color: 'var(--good)', onClick: () => drill({ title: 'Delivered orders', params: { stage: 'Awaiting receiving,Closed' } }) },
   ], hd.orders);
@@ -867,6 +866,10 @@ function dashboardNodes(d) {
     h('div', { class: 'section-head' }, h('div', {}, h('h1', { text: fmtInt(hd.orders) + ' orders' }), h('div', { class: 'sub', text: periodLabel })),
       delta(hd.orders, pv.orders, true, prevLabel)),
     topFunnel,
+    h('p', { class: 'note', style: 'margin:10px 0 0' },
+      h('a', { href: '#', text: fmtInt(cancelled) + ' cancelled order' + (cancelled === 1 ? '' : 's'),
+               onclick: (e) => { e.preventDefault(); drill({ title: 'Cancelled orders', params: { stage: 'Cancelled' } }); } }),
+      ' are not counted above.'),
     h('div', { class: 'funnel-sub-label', text: 'Of the delivered orders:' }), subFunnel);
 
   const kpi2 = h('div', { class: 'kpis second' },
@@ -984,7 +987,7 @@ async function renderMembers(panel) {
       reload(); secretDialog('Member created', `Give ${v.display_name} the username “${v.username}” and this temporary password. They must change it at first sign-in.`, v.password); } });
 
   panel.replaceChildren(
-    h('div', { class: 'row', style: 'margin-bottom:14px' }, search, h('span', { class: 'grow' }), h('button', { class: 'btn', id: 'bulkMembersBtn', text: 'Add many (upload)', onclick: () => { S.setupTab = 'import'; S.importKind = 'users'; showPortal(); } }), h('button', { class: 'btn primary', text: '+ Add member', onclick: add })),
+    h('div', { class: 'row', style: 'margin-bottom:14px' }, search, h('span', { class: 'grow' }), h('button', { class: 'btn', id: 'bulkMembersBtn', text: 'Add many (upload)', onclick: () => { S.setupTab = 'data'; S.dataTab = 'import'; S.importKind = 'users'; showPortal(); } }), h('button', { class: 'btn primary', text: '+ Add member', onclick: add })),
     h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Name', 'Username', 'Role', 'Status'].map((t) => h('th', { text: t })), h('th', { class: 'num', text: 'Orders logged' }), h('th', { text: '' }))), rowsBody)),
     h('p', { class: 'note', style: 'margin-top:10px', text: 'Operating roles (shop, godown, dispatch, receiving) work in the order tracker. Cashier, accounts and cartage can view all orders only if switched on under Setup.' }));
