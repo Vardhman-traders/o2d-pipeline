@@ -16,6 +16,8 @@ import threading
 import urllib.request
 from pathlib import Path
 
+from . import memtrim
+
 log = logging.getLogger("face_match")
 ROOT = Path(__file__).resolve().parent.parent
 MODEL_DIR = Path(os.environ.get("FACE_MODEL_DIR") or ROOT / "data" / "models")
@@ -26,6 +28,7 @@ MODELS = {
     "sface": ("sface.onnx", f"{BASE}/face_recognition_sface/face_recognition_sface_2021dec.onnx",
               "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
 }
+LARGE_PHOTO_BYTES = 1_500_000   # photos above this are decoded at half size (saves memory)
 MAX_SIDE = 1024            # photos are shrunk to this before looking for a face (speed)
 MIN_FACE_PX = 70           # a face smaller than this (in the shrunk photo) is too far away to be matched
 DETECT_SCORE = 0.8
@@ -110,7 +113,9 @@ def _faces(image_bytes: bytes):
         if not loaded:
             return "unavailable", None, []
         cv2, np, detector, _ = loaded
-        img = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), cv2.IMREAD_COLOR)
+        # a large photo (phone cameras: 12 MP = ~36 MB decoded) is decoded at half size straight away; it is shrunk to MAX_SIDE anyway
+        flag = cv2.IMREAD_REDUCED_COLOR_2 if len(image_bytes) > LARGE_PHOTO_BYTES else cv2.IMREAD_COLOR
+        img = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), flag)
         if img is None:
             return "bad_image", None, []
         h, w = img.shape[:2]
@@ -140,6 +145,9 @@ def embed(image_bytes: bytes) -> tuple[str, list | None]:
     except Exception:
         log.exception("face matching failed")
         return "unavailable", None
+    finally:
+        img = aligned = None
+        memtrim.trim()
 
 
 def similarity(a, b) -> float:

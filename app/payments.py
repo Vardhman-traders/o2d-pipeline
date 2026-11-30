@@ -211,6 +211,9 @@ def _scope(role: str, user, company: str | None, date_from, date_to, *, rows_for
     return where, params
 
 
+LIST_LIMIT = 1500   # newest first; older entries are reached with the date filters (5000 rows per request held too much memory)
+
+
 @router.get("/transactions")
 def transactions(company: str = Query(default=""), date_from: str = Query(default=""), date_to: str = Query(default=""),
                  user=Depends(ANY)):
@@ -218,12 +221,12 @@ def transactions(company: str = Query(default=""), date_from: str = Query(defaul
     df, dt = mc.parse_date(date_from, "From date"), mc.parse_date(date_to, "To date")
     where, params = _scope(role, user, company, df, dt, rows_for_list=True)
     with db.cursor() as cur:
-        cur.execute(SELECT + " WHERE " + " AND ".join(where) + " ORDER BY t.created_at DESC, t.txn_key DESC LIMIT 5000", params)
+        cur.execute(SELECT + " WHERE " + " AND ".join(where) + " ORDER BY t.created_at DESC, t.txn_key DESC LIMIT %d" % LIST_LIMIT, params)
         rows = cur.fetchall()
         cur.execute("SELECT count(*) AS n FROM fact_payment_txn")
         total = cur.fetchone()["n"]
     today = mc.today_ist()
-    return {"ok": True, "version": "render", "rows": [_row(r, today) for r in rows], "rawCount": total}
+    return {"ok": True, "version": "render", "rows": [_row(r, today) for r in rows], "rawCount": total, "truncated": len(rows) >= LIST_LIMIT}
 
 
 @router.get("/dashboard")
