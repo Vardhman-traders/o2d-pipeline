@@ -15,6 +15,7 @@ Two optional features, both OFF unless switched on, both behind the same lock (a
 | `VAULT_EXPORT_PASSWORD_HASH` | bcrypt hash of the export password (kept in the environment, not the database). |
 | `VAULT_EXPORT_TOTP_SECRET` | base32 secret of the authenticator app used for the code. |
 | `VAULT_FINGERPRINT_KEY` | 32+ character secret for the row fingerprints; keep it the same for every export. |
+| `VAULT_OPEN_KEYS` | optional: a secret key sequence (6 to 64 characters). An admin types it on the home screen and presses Enter to open the export page, instead of keeping a bookmark. Only the server knows it. |
 | `VAULT_DELETE_ENABLED=1` | a SEPARATE switch that also mounts the delete routes (`/admin/vault/delete/page`). |
 | `VAULT_DELETE_COOLING_HOURS` | wait between a preview and the delete (default 24; 0 only for tests). |
 

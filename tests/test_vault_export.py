@@ -204,11 +204,37 @@ def test_settings_decide_whether_the_routes_exist(monkeypatch):
     assert any("VAULT_PUBLIC_KEY" in p for p in vault_export.problems())    # a damaged key is caught at startup
     monkeypatch.setenv("VAULT_PUBLIC_KEY", base64.b64encode(pub).decode())
     assert vault_export.enabled() is True
-    import app.main
     from fastapi.testclient import TestClient
+
+    import app.main
     plain = TestClient(app.main.app)                                         # the app as a normal start built it (settings were off then)
     assert plain.get("/admin/vault/page").status_code == 404                 # not mounted in a normal start: the address does not exist
     assert plain.post("/admin/vault/export", json={}).status_code in (404, 405)
+
+
+def test_secret_keys_open_the_page_for_an_admin_only(vault_client, db_conn, seed, monkeypatch):
+    client, _, _ = vault_client
+    admin, shop = login(client, db_conn, "admin"), login(client, db_conn, "shop")
+
+    def knock(keys, headers=None):
+        return client.post("/admin/vault/knock", json={"keys": keys}, headers=headers or {})
+    monkeypatch.delenv("VAULT_OPEN_KEYS", raising=False)
+    assert knock("anything-at-all", admin).status_code == 404                 # no sequence set: it never opens
+    monkeypatch.setenv("VAULT_OPEN_KEYS", "short")
+    assert knock("short", admin).status_code == 404                           # too short to count as a secret
+    monkeypatch.setenv("VAULT_OPEN_KEYS", "vt-open-77")
+    auth._fails.clear()
+    assert knock("vt-open-77", shop).status_code == 403                       # only admins
+    assert knock("vt-open-77").status_code == 401                             # only signed in
+    r = knock("vt-open-77", admin)
+    assert r.status_code == 200 and r.json() == {"url": "/admin/vault/page"} and r.headers["cache-control"] == "no-store"
+    assert "vt-open-77" not in client.get("/portal.js").text                  # the sequence is never in the page's code
+    for _ in range(5):
+        assert knock("wrong-keys", admin).status_code == 404                  # a wrong one looks like an address that does not exist
+    assert knock("vt-open-77", admin).status_code == 429                      # five wrong tries lock it for a while ...
+    assert auth._fails and all(k[1].startswith("vault-knock:") for k in auth._fails)   # ... on its own keys: sign-in is not locked
+    auth._fails.clear()
+    assert knock("vt-open-77", admin).status_code == 200
 
 
 def test_only_admin_and_only_with_password_and_code(vault_client, db_conn, seed):

@@ -574,6 +574,34 @@ def page_style():
     return _no_store(Response((Path(__file__).parent / "vault_export_page.css").read_bytes(), media_type="text/css"))
 
 
+class KnockIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    keys: str = Field(max_length=64)
+
+
+OPEN_KEYS_MIN = 6
+
+
+@router.post("/knock")
+def knock(request: Request, body: KnockIn, admin=Depends(ADMIN)):
+    """The way in without a bookmark: an admin types the secret key sequence on the home screen and presses Enter (portal.js sends
+    what was typed). The sequence lives only in the server's settings (VAULT_OPEN_KEYS), never in the page, so reading the app's code
+    does not reveal it. A match answers with the export page's address; anything else gets a plain 404, and wrong tries are counted
+    (5 tries, 15 minutes) on keys of their own, so a mistyped sequence never locks anyone out of signing in. Opening the page is all
+    it does: every action on that page still needs the export password and a fresh authenticator code."""
+    want = os.environ.get("VAULT_OPEN_KEYS", "")
+    ip = request.client.host if request.client else None
+    who, where = "vault-knock:" + admin["username"], "vault-knock:" + (ip or "?")
+    auth.check_not_locked(who, where)
+    if len(want) < OPEN_KEYS_MIN or not hmac.compare_digest(body.keys.encode(), want.encode()):
+        auth.record_failure(who, where)
+        raise HTTPException(404, "Not Found")
+    auth.clear_failures(who, where)
+    with db.cursor() as cur:
+        audit(cur, admin, "vault_page_opened", None, {"ip": ip})
+    return _no_store_json({"url": "/admin/vault/page"})
+
+
 @router.post("/plan")
 def plan(request: Request, body: GateIn, admin=Depends(ADMIN)):
     """Dry run: exactly which tables would go and how many rows each - and which never go. Nothing is read out."""

@@ -1081,3 +1081,30 @@ async function renderViewAccess(panel) {
 // ------------------------------------------------------------------ start
 document.addEventListener('visibilitychange', () => { if (document.hidden) hideTip(); });
 if (S.token) route(); else showLogin();
+
+// ------------------------------------------------------------------ hidden way to the encrypted export page
+// Admins only: type the secret key sequence anywhere outside a text box, then press Enter. What was typed goes to the server, which
+// alone knows the sequence (Render setting VAULT_OPEN_KEYS) and answers with the page's address on a match. Wrong, too short, or the
+// export switched off: nothing happens on screen. Keys pressed more than 4 seconds apart start a fresh sequence.
+(() => {
+  let typed = '', last = 0;
+  document.addEventListener('keydown', async (e) => {
+    if (!S.user || S.user.role !== 'admin' || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    const now = Date.now();
+    if (now - last > 4000) typed = '';
+    last = now;
+    if (e.key === 'Enter') {
+      const keys = typed;
+      typed = '';
+      if (keys.length < 6) return;
+      try {
+        const r = await api('/admin/vault/knock', { method: 'POST', body: { keys } });
+        if (r && r.url) location.assign(r.url);
+      } catch { /* not a match, or the export is switched off: stay quiet */ }
+      return;
+    }
+    if (e.key.length === 1) typed = (typed + e.key).slice(-64);
+  });
+})();

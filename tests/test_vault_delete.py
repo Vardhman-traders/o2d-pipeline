@@ -215,8 +215,9 @@ def test_delete_exists_only_when_its_own_switch_is_on(monkeypatch):
     assert vault_delete.enabled() is False
     monkeypatch.setenv("VAULT_DELETE_ENABLED", "1")
     assert vault_delete.enabled() is False                                 # export is not configured, so no delete either
-    import app.main
     from fastapi.testclient import TestClient
+
+    import app.main
     plain = TestClient(app.main.app)                                         # asked by address, so it holds whatever FastAPI's route layout
     assert plain.get("/admin/vault/delete/page").status_code == 404
     assert plain.post("/admin/vault/delete/preview", json={}).status_code in (404, 405)
