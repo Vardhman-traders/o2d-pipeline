@@ -98,7 +98,8 @@ def test_export_with_photos_end_to_end(vault_client, db_conn, seed, tmp_path, mo
     real_init = vault_attachments.PackWriter.__init__
     monkeypatch.setattr(attachments, "configured", lambda: True)
     monkeypatch.setattr(vault_attachments.PackWriter, "__init__", lambda self, d, pub, **kw: real_init(self, d, pub, fetch=fake_fetch, target=100_000))
-    job = client.post("/admin/vault/export", json=body(), headers=admin).json()["job"]
+    # mode="full": an earlier test may have left a confirmed batch, and a delta would skip photos it already carried
+    job = client.post("/admin/vault/export", json=body(mode="full"), headers=admin).json()["job"]
     s = _wait_ready(client, admin, job)
     assert s["state"] == "ready" and s["files"]["missing"] == 1 and s["files"]["files"] >= 3 and len(s["packs"]) >= 2
     assert not any(k.startswith(("attendance/", "attface/", "delegation/")) for k in asked)   # never even fetched

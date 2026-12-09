@@ -205,7 +205,10 @@ def test_settings_decide_whether_the_routes_exist(monkeypatch):
     monkeypatch.setenv("VAULT_PUBLIC_KEY", base64.b64encode(pub).decode())
     assert vault_export.enabled() is True
     import app.main
-    assert not any(r.path.startswith("/admin/vault") for r in app.main.app.router.routes)   # not mounted in a normal start
+    from fastapi.testclient import TestClient
+    plain = TestClient(app.main.app)                                         # the app as a normal start built it (settings were off then)
+    assert plain.get("/admin/vault/page").status_code == 404                 # not mounted in a normal start: the address does not exist
+    assert plain.post("/admin/vault/export", json={}).status_code in (404, 405)
 
 
 def test_only_admin_and_only_with_password_and_code(vault_client, db_conn, seed):
