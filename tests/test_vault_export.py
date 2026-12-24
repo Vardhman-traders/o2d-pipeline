@@ -322,3 +322,77 @@ def test_failed_export_never_shows_the_error_text(vault_client, db_conn, seed, m
     job = client.post("/admin/vault/export", json=body(), headers=admin).json()["job"]
     s = _wait_ready(client, admin, job)
     assert s["state"] == "failed" and s["error"] == "RuntimeError" and "12345" not in json.dumps(s)
+
+
+def _hold_export(monkeypatch):
+    """An export that stops at 3 of 10 photos until let go, so a test can look at it while it runs."""
+    import threading
+    at, go = threading.Event(), threading.Event()
+
+    def build(url, groups, writer, progress, **kw):
+        progress(3, 10)
+        at.set()
+        assert go.wait(20)
+        progress(4, 10)
+        raise RuntimeError("held export let go")
+    monkeypatch.setattr(vault_export, "build_snapshot", build)
+    return at, go
+
+
+def test_running_export_is_visible_to_every_admin_and_can_be_stopped(vault_client, db_conn, seed, monkeypatch):
+    client, _, body = vault_client
+    admin, shop = login(client, db_conn, "admin"), login(client, db_conn, "shop")
+    assert client.get("/admin/vault/current", headers=admin).json() == {"state": "none"}
+    at, go = _hold_export(monkeypatch)
+    job = client.post("/admin/vault/export", json=body(), headers=admin).json()["job"]
+    assert at.wait(20)
+    r = client.get("/admin/vault/current", headers=admin)
+    s = r.json()
+    assert (s["state"], s["stage"], s["progress"], s["stopping"]) == ("running", "files", {"done": 3, "total": 10}, False) and s["batch_no"]
+    assert job not in r.text                                                      # the id opens the downloads: never handed out here
+    assert client.get("/admin/vault/current", headers=shop).status_code == 403 and client.get("/admin/vault/current").status_code == 401
+    assert client.post("/admin/vault/current/stop", json=body(password="wrong"), headers=admin).status_code == 403
+    assert client.post("/admin/vault/current/stop", json=body(), headers=admin).status_code == 200
+    assert client.get("/admin/vault/current", headers=admin).json()["stopping"] is True
+    go.set()
+    assert _wait_ready(client, admin, job)["state"] == "stopped"
+    assert client.get("/admin/vault/current", headers=admin).json()["state"] == "stopped"
+    assert client.post("/admin/vault/current/stop", json=body(), headers=admin).status_code == 404
+    assert client.post("/admin/vault/current/collect", json=body(), headers=admin).status_code == 404
+    assert client.get("/admin/vault/batches", headers=admin).json()[0]["status"] == "failed"
+
+
+def test_another_tab_can_collect_a_finished_export(vault_client, db_conn, seed):
+    client, priv, body = vault_client
+    admin = login(client, db_conn, "admin")
+    _seed_rows(client, db_conn, seed)
+    old = client.post("/admin/vault/export", json=body(), headers=admin).json()["job"]
+    assert _wait_ready(client, admin, old)["state"] == "ready"
+    assert client.get("/admin/vault/current", headers=admin).json()["files_waiting"] == 1
+    assert client.post("/admin/vault/current/collect", json=body(code="000000"), headers=admin).status_code == 403
+    new = client.post("/admin/vault/current/collect", json=body(), headers=admin).json()["job"]
+    assert new != old and client.get(f"/admin/vault/export/{old}", headers=admin).status_code == 404   # one tab downloads, not two
+    d = client.get(f"/admin/vault/export/{new}/download", headers=admin)
+    assert vault_ref.decrypt_export(d.content, priv)[:15] == b"SQLite format 3"
+    assert client.get("/admin/vault/batches", headers=admin).json()[0]["summary"]["sha256"] == hashlib.sha256(d.content).hexdigest()
+    assert client.get("/admin/vault/current", headers=admin).json() == {"state": "none"}
+
+
+def test_a_failed_export_leaves_no_files_behind(vault_client, db_conn, seed, tmp_path, monkeypatch):
+    from app import attachments, vault_attachments, vault_sync
+    client, _, body = vault_client
+    admin = login(client, db_conn, "admin")
+    monkeypatch.setattr(attachments, "configured", lambda: True)
+    made = []
+
+    def build(url, groups, writer, progress, **kw):
+        writer.fetch = lambda key: b"photo"
+        writer.add("some/photo", None)
+        made.extend((tmp_path / "vault").glob("*.bin"))
+        writer.finish()
+        return b"SQLite format 3 pretend", {"packs": writer.packs, "tables": {}, "meta": {"snapshot_at": "x"}, "state": {}}
+    monkeypatch.setattr(vault_export, "build_snapshot", build)
+    monkeypatch.setattr(vault_sync, "save_state", lambda *a: (_ for _ in ()).throw(RuntimeError("database went away")))
+    job = client.post("/admin/vault/export", json=body(), headers=admin).json()["job"]
+    assert _wait_ready(client, admin, job)["state"] == "failed"
+    assert vault_attachments and len(made) == 1 and not list((tmp_path / "vault").glob("*.bin"))

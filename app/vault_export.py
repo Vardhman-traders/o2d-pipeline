@@ -305,7 +305,7 @@ def _add_attachments(lite, tables, writer, progress, only_new=None, batch_no=0) 
 
 
 def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *, fp_key: bytes | None = None,
-                   base_state: dict | None = None, batch_no: int = 0, base_batch: int = 0) -> tuple[bytes, dict]:
+                   base_state: dict | None = None, batch_no: int = 0, base_batch: int = 0, on_table=None) -> tuple[bytes, dict]:
     """One consistent read-only snapshot of the chosen tables -> (SQLite database bytes, report). Nothing touches the disk.
     With base_state (fingerprints as of the last confirmed batch) the image is a DELTA: only new or changed rows, plus tombstones
     for rows that no longer exist. Either way the report holds the full-table row counts, checksums and sums AFTER the batch, so the
@@ -336,7 +336,9 @@ def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *
             snapshot_at = cur.fetchone()[0]  # type: ignore[index]
             cur.execute("SELECT count(*), max(filename) FROM schema_migrations")
             n_migrations, last_migration = cur.fetchone()  # type: ignore[misc]
-            for table, only in tables.items():
+            for table_no, (table, only) in enumerate(tables.items()):
+                if on_table:
+                    on_table(table_no, len(tables))
                 cols = _columns(cur, table, only)
                 if not cols:
                     raise RuntimeError(f"{table}: not found in the database")
@@ -426,15 +428,36 @@ def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *
 
 
 # ------------------------------------------------------------------ jobs (one at a time; the encrypted file waits briefly on disk)
+# Why only one: starting an export supersedes every batch that is not confirmed yet, so a second one would void the first, and each
+# holds the whole snapshot in memory on the server the staff are working on. Instead, every admin can SEE the one that runs (/current)
+# and, with the export password and a code, take it over in another tab (/current/collect) or stop it (/current/stop).
 _jobs: dict = {}
 _jobs_lock = threading.Lock()
+
+
+class Stopped(Exception):
+    """An admin asked for the running export to stop."""
 
 
 def _sweep() -> None:
     now = time.time()
     for jid, j in list(_jobs.items()):
-        if now - j["created"] > FILE_TTL_SECONDS and j["state"] != "running":
+        if now - j.get("finished", j["created"]) > FILE_TTL_SECONDS and j["state"] != "running":
             _discard(jid)
+
+
+def _step(j: dict, stage: str, done: int, total: int) -> None:
+    """The export moved on: remember how far it is, and stop here if an admin asked for that."""
+    if j.get("stop"):
+        raise Stopped
+    j.update(stage=stage, progress={"done": done, "total": total}, moved=time.time())
+
+
+def _current() -> tuple[str | None, dict | None]:
+    """The export that is running, else the newest finished one whose files are still waiting here."""
+    _sweep()
+    jobs = sorted(_jobs.items(), key=lambda kv: (kv[1]["state"] == "running", kv[1]["created"]))
+    return jobs[-1] if jobs else (None, None)
 
 
 def _discard(jid: str) -> None:
@@ -458,10 +481,12 @@ def _part_sent(jid: str, part: str) -> None:
         _jobs.pop(jid, None)
 
 
-def _run(jid: str, admin: dict, groups, with_files: bool = False, mode: str = "auto") -> None:
-    j = _jobs[jid]
+def _run(j: dict, admin: dict, groups, with_files: bool = False, mode: str = "auto") -> None:
     batch_no = None
+    writer = None
+    path = None
     try:
+        _step(j, "starting", 0, 0)
         key = _env("VAULT_FINGERPRINT_KEY").encode()
         with db.cursor() as cur:
             vault_sync.supersede_unconfirmed(cur)
@@ -472,7 +497,6 @@ def _run(jid: str, admin: dict, groups, with_files: bool = False, mode: str = "a
             base_state = vault_sync.load_state(cur, base_batch) if use_delta else None
             batch_no = vault_sync.new_batch(cur, "delta" if use_delta else "full", base_batch)
         j.update(batch_no=batch_no, kind="delta" if use_delta else "full", base_batch=base_batch)
-        writer = None
         if with_files:
             from . import attachments, vault_attachments
             if attachments.configured():
@@ -481,9 +505,11 @@ def _run(jid: str, admin: dict, groups, with_files: bool = False, mode: str = "a
                 j["files_note"] = "skipped: photo storage is not configured on this server"
 
         def progress(done, total):
-            j["progress"] = {"files_done": done, "files_total": total}
+            _step(j, "files", done, total)
         plain, report = build_snapshot(os.environ["DATABASE_URL"], groups, writer, progress,
-                                       fp_key=key, base_state=base_state, batch_no=batch_no, base_batch=base_batch)
+                                       fp_key=key, base_state=base_state, batch_no=batch_no, base_batch=base_batch,
+                                       on_table=lambda done, total: _step(j, "tables", done, total))
+        _step(j, "locking", 0, 0)
         blob, export_id = vault_crypto.encrypt_export(plain, public_key())
         del plain
         EXPORT_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)   # owner only; the files in it are 0600 and encrypted
@@ -502,21 +528,33 @@ def _run(jid: str, admin: dict, groups, with_files: bool = False, mode: str = "a
         summary = {"groups": list(groups), "kind": j["kind"], "base_batch": base_batch, "bytes": len(blob), "sha256": sha,
                    "rows": {t: r["rows"] for t, r in report["tables"].items()}, "changes": changes, "packs": packs,
                    "files": report["meta"].get("attachments")}
+        _step(j, "saving", 0, 0)
         with db.cursor() as cur:   # fingerprints, batch status and audit commit together
             vault_sync.save_state(cur, batch_no, report["state"])
             vault_sync.mark_pending(cur, batch_no, export_id.hex(), summary)
-            audit(cur, admin, "vault_export_ready", jid, {"batch_no": batch_no, "export_id": export_id.hex(), **summary})
+            audit(cur, admin, "vault_export_ready", j["id"], {"batch_no": batch_no, "export_id": export_id.hex(), **summary})
         j.update(parts=parts, size=len(blob), export_id=export_id.hex(), sha256=sha, summary=summary["rows"], changes=changes,
-                 snapshot_at=report["meta"]["snapshot_at"], packs=packs, files=report["meta"].get("attachments"), state="ready")
+                 snapshot_at=report["meta"]["snapshot_at"], packs=packs, files=report["meta"].get("attachments"), finished=time.time(), state="ready")
     except Exception as e:  # never put the exception text on screen: it could carry data
-        log.exception("vault export failed")
+        if isinstance(e, Stopped):
+            log.info("vault export stopped by an admin")
+        else:
+            log.exception("vault export failed")
+        if writer:
+            writer.close_pack()
+        leftovers = [*(pk["path"] for pk in (writer.packs if writer else [])), *([str(path)] if path else [])]
+        for p in leftovers:       # nobody can collect these any more
+            try:
+                Path(p).unlink(missing_ok=True)
+            except OSError:
+                log.warning("could not delete %s", p)
         if batch_no is not None:
             try:
                 with db.cursor() as cur:
                     vault_sync.mark_failed(cur, batch_no)
             except Exception:
                 log.exception("could not mark batch %s failed", batch_no)
-        j.update(state="failed", error=type(e).__name__)
+        j.update(state="stopped" if isinstance(e, Stopped) else "failed", error=type(e).__name__, finished=time.time())
 
 
 # ------------------------------------------------------------------ routes
@@ -631,11 +669,54 @@ def start(request: Request, body: GateIn, admin=Depends(ADMIN)):
         if any(j["state"] == "running" for j in _jobs.values()):
             raise HTTPException(409, "An export is already running")
         jid = secrets.token_urlsafe(24)
-        _jobs[jid] = {"state": "running", "created": time.time(), "by": admin["username"]}
+        job = _jobs[jid] = {"id": jid, "state": "running", "created": time.time(), "by": admin["username"]}
     with db.cursor() as cur:
         audit(cur, admin, "vault_export_started", jid, {"groups": groups})
-    threading.Thread(target=_run, args=(jid, admin, groups, body.attachments, body.mode), daemon=True).start()
+    threading.Thread(target=_run, args=(job, admin, groups, body.attachments, body.mode), daemon=True).start()
     return _no_store_json({"job": jid})
+
+
+@router.get("/current")
+def current(admin=Depends(ADMIN)):
+    """What is going on right now, for every admin and every tab: numbers only. The job id, which the downloads need, is NOT here."""
+    _, j = _current()
+    if not j:
+        return _no_store_json({"state": "none"})
+    now = time.time()
+    return _no_store_json({
+        "state": j["state"], "by": j["by"], "batch_no": j.get("batch_no"), "stage": j.get("stage"), "progress": j.get("progress"),
+        "seconds": int((now if j["state"] == "running" else j.get("finished", now)) - j["created"]),
+        "quiet_seconds": int(now - j.get("moved", j["created"])), "stopping": bool(j.get("stop")), "error": j.get("error"),
+        "files_waiting": len(j.get("parts") or {})})
+
+
+@router.post("/current/collect")
+def collect(request: Request, body: GateIn, admin=Depends(ADMIN)):
+    """Take the export over in this tab, for when the tab that started it was closed. The job gets a new id, so exactly one tab
+    downloads the files; the tab that had it before is told so."""
+    _gate(request, admin, body)
+    with _jobs_lock:
+        jid, j = _current()
+        if not j or j["state"] not in ("running", "ready"):
+            raise HTTPException(404, "Nothing to collect")
+        new = secrets.token_urlsafe(24)
+        _jobs[new] = _jobs.pop(jid)
+    with db.cursor() as cur:
+        audit(cur, admin, "vault_export_taken_over", new, {"batch_no": j.get("batch_no"), "started_by": j["by"]})
+    return _no_store_json({"job": new})
+
+
+@router.post("/current/stop")
+def stop(request: Request, body: GateIn, admin=Depends(ADMIN)):
+    """Ask the running export to stop. It does so before the next table or photo, and removes its files."""
+    _gate(request, admin, body)
+    _, j = _current()
+    if not j or j["state"] != "running":
+        raise HTTPException(404, "No export is running")
+    j["stop"] = True
+    with db.cursor() as cur:
+        audit(cur, admin, "vault_export_stop", None, {"batch_no": j.get("batch_no"), "started_by": j["by"]})
+    return _no_store_json({"ok": True})
 
 
 @router.get("/export/{job}")
@@ -643,7 +724,7 @@ def status(job: str, admin=Depends(ADMIN)):
     j = _jobs.get(job)
     if not j:
         raise HTTPException(404, "No such export")
-    return _no_store_json({k: j[k] for k in ("state", "size", "export_id", "sha256", "summary", "snapshot_at", "error", "packs", "files", "progress", "files_note", "batch_no", "kind", "base_batch", "changes") if k in j})
+    return _no_store_json({k: j[k] for k in ("state", "size", "export_id", "sha256", "summary", "snapshot_at", "error", "packs", "files", "stage", "progress", "files_note", "batch_no", "kind", "base_batch", "changes") if k in j})
 
 
 def _send(job: str, part: str, filename: str, admin):
