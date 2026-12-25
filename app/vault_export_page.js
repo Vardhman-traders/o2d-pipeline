@@ -10,11 +10,33 @@ const body = () => JSON.stringify({
   attachments: document.getElementById('files').checked,
   mode: document.getElementById('full').checked ? 'full' : 'auto'});
 const call = (path, opt) => fetch('/admin/vault' + path, {...opt, headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'}});
-const save = async (path, name) => {
-  const d = await call(path);
-  if (!d.ok) throw new Error('A file could not be downloaded (' + d.status + '). If another tab took this export over, the files are there. Otherwise make the export again.');
-  const blob = await d.blob(); const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob); a.download = name; a.click(); await new Promise(res => setTimeout(res, 500));
+// Fetch one file, compare it with what the server says it should be, hand it to the browser's downloads, and only then tell the server
+// to delete its copy. A download that breaks off is tried again.
+const save = async (job, part, path, name, size, sha256) => {
+  let problem = '';
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      const d = await call('/export/' + job + path);
+      if (d.status === 404) throw Object.assign(new Error('A file is no longer on the server: another tab took this export over, or the server restarted. If no other tab has it, make the export again.'), {final: true});
+      if (!d.ok) throw new Error('the server answered ' + d.status);
+      const blob = await d.blob();
+      if (blob.size !== size) throw new Error('it arrived incomplete');
+      if (window.crypto && crypto.subtle) {
+        const got = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('');
+        if (got !== sha256) throw new Error('it arrived damaged');
+      }
+      const a = document.createElement('a'), url = URL.createObjectURL(blob);
+      a.href = url; a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 120000);   // give the memory back once the browser has written the file
+      await wait(500);
+      for (let i = 0; i < 3; i++) { try { if ((await call('/export/' + job + '/saved/' + part, {method: 'POST'})).status < 500) break; } catch { /* once more */ } await wait(2000); }
+      return;
+    } catch (e) {
+      if (e.final) throw e;
+      problem = e.message; await wait(3000 * attempt);
+    }
+  }
+  throw new Error('The file ' + name + ' could not be downloaded (' + problem + '). Check the internet connection, then use "Collect its files in this tab".');
 };
 const clearSecrets = () => { document.getElementById('pw').value = ''; document.getElementById('otp').value = ''; };
 document.getElementById('plan').onclick = async () => {
@@ -42,7 +64,7 @@ document.getElementById('confirm').onclick = async () => {
 // ------------------------------------------------------------------ what is running, in whichever tab it was started
 const el = (id) => document.getElementById(id);
 const wait = (ms) => new Promise(res => setTimeout(res, ms));
-const STAGE = {starting: 'Starting', tables: 'Copying the tables', files: 'Locking photos and documents', locking: 'Locking the data', saving: 'Finishing'};
+const STAGE = {starting: 'Starting', tables: 'Copying the tables', files: 'Locking photos and documents', locking: 'Locking the data', saving: 'Finishing', waiting: 'Paused until the finished files are downloaded'};
 const ago = (s) => s < 60 ? s + ' seconds' : Math.floor(s / 60) + ' min ' + (s % 60) + ' s';
 const amount = (s) => (STAGE[s.stage] || 'Working') + (s.progress && s.progress.total ? ': ' + s.progress.done + ' of ' + s.progress.total + ' (' + Math.floor(100 * s.progress.done / s.progress.total) + '%)' : '...');
 let mine = null;   // the job this tab follows and will download
@@ -59,7 +81,7 @@ const showNow = (s) => {
     : s.state === 'stopped' ? 'The last export was stopped. You can start a new one.' : 'No export is running.';
   el('nowmore').textContent = s.state === 'none' ? '' : batch + ' by ' + s.by + (run ? ', running for ' : ', took ') + ago(s.seconds) + '.'
     + (run && s.quiet_seconds > 300 ? ' Nothing has moved for ' + ago(s.quiet_seconds) + ': it may be stuck. You can stop it.' : '')
-    + (mine ? ' This tab will download the files; keep it open.' : run ? ' The tab that started it will download the files. If that tab was closed, collect them here.'
+    + (mine ? ' This tab downloads the files while they are made; keep it open.' : run ? ' The tab that started it will download the files. If that tab was closed, collect them here.'
       : s.state === 'ready' ? ' If the tab that made it is closed, collect them here within 30 minutes.' : '');
 };
 const refresh = async () => {
@@ -78,6 +100,8 @@ const refresh = async () => {
 // Follow one export to the end and download its files. Any answer other than "still going" ends the wait with a clear message.
 const follow = async (job) => {
   mine = job; refresh();
+  const got = new Map();   // pack number -> line on screen, for the files this tab has saved
+  const lines = () => [...got.values()].join('\n');
   try {
     for (let misses = 0; ;) {
       await wait(2000);
@@ -91,24 +115,29 @@ const follow = async (job) => {
       if (r.status === 404) throw new Error('This tab no longer has that export: it was taken over in another tab, or the server restarted and it has to be made again.');
       if (!r.ok) throw new Error(why(r.status));
       const s = await r.json();
-      if (s.state === 'failed') throw new Error('Export failed (' + s.error + '). See the server log.');
-      if (s.state === 'stopped') throw new Error('The export was stopped. Its files were removed from the server.');
-      if (s.state === 'ready') { await download(job, s); return; }
-      out.textContent = amount(s);
+      if (s.state === 'failed') throw new Error('Export failed (' + s.error + ').' + (got.size ? ' Delete the photo files it already saved: they cannot be used.' : ''));
+      if (s.state === 'stopped') throw new Error('The export was stopped. Its files were removed from the server.' + (got.size ? ' Delete the photo files it already saved: they cannot be used.' : ''));
+      for (const p of (s.packs || [])) {
+        if (got.has(p.n) || !(s.waiting || []).includes('pack' + p.n)) continue;
+        out.textContent = lines() + (got.size ? '\n' : '') + 'Downloading photo file ' + (p.n + 1) + '...';
+        await save(job, 'pack' + p.n, '/pack/' + p.n, 'files-batch' + s.batch_no + '-' + (p.n + 1) + '.bin', p.size, p.sha256);
+        got.set(p.n, 'Photo file ' + (p.n + 1) + ' saved: ' + p.size + ' bytes, sha256 ' + p.sha256);
+      }
+      if (s.state === 'ready') { await finish(job, s, lines(), got); return; }
+      out.textContent = lines() + (got.size ? '\n' : '') + amount(s);
     }
   } catch (e) { out.textContent += (out.textContent ? '\n' : '') + e.message; }
   finally { mine = null; refresh(); }
 };
-const download = async (job, s) => {
+const finish = async (job, s, photos, got) => {
   const ch = Object.entries(s.changes || {}).map(([t, c]) => '  ' + t + ': ' + c.changed + ' new or changed, ' + c.removed + ' removed').join('\n');
-  out.textContent = 'Ready: ' + s.size + ' bytes\nbatch ' + s.batch_no + ' (' + s.kind + (s.kind === 'delta' ? ', built on batch ' + s.base_batch : '') + ')\nexport id: ' + s.export_id + '\nsha256: ' + s.sha256 +
+  out.textContent = photos + (photos ? '\n\n' : '') + 'Data file: ' + s.size + ' bytes\nbatch ' + s.batch_no + ' (' + s.kind + (s.kind === 'delta' ? ', built on batch ' + s.base_batch : '') + ')\nexport id: ' + s.export_id + '\nsha256: ' + s.sha256 +
     (s.kind === 'delta' ? '\nChanges since the last confirmed batch:\n' + (ch || '  none') : '') + '\nDownloading...';
-  await save('/export/' + job + '/download', 'export-' + s.export_id.slice(0, 8) + '.bin');
-  for (const p of (s.packs || [])) {
-    out.textContent += '\nfiles pack ' + p.n + ': ' + p.size + ' bytes, sha256 ' + p.sha256;
-    await save('/export/' + job + '/pack/' + p.n, 'files-' + s.export_id.slice(0, 8) + '-' + p.n + '.bin');
-  }
-  out.textContent += '\nDone. Keep the sha256 values above to compare after upload. The server has deleted its copies.' + (s.files_note ? '\nNote: ' + s.files_note : '');
+  if ((s.waiting || []).includes('db')) await save(job, 'db', '/download', 'export-' + s.export_id.slice(0, 8) + '.bin', s.size, s.sha256);
+  const total = (s.packs || []).length, elsewhere = total - got.size;
+  out.textContent += '\nDone. This export is 1 data file' + (total ? ' and ' + total + ' photo file(s), named files-batch' + s.batch_no + '-1 to -' + total : '') + '. Upload all of them.'
+    + (elsewhere ? '\n' + elsewhere + ' photo file(s) were downloaded earlier in another tab: look in the downloads there.' : '')
+    + '\nThe server has deleted its copies.' + (s.files_note ? '\nNote: ' + s.files_note : '');
 };
 const reason = async (r) => {   // the server explains a 409 itself
   const j = r.status === 409 ? await r.json().catch(() => ({})) : {};

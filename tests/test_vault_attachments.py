@@ -3,7 +3,10 @@
 a missing or mismatching file is recorded rather than fatal, and the packs hold ciphertext only. Throwaway keys, fake storage."""
 import hashlib
 import sqlite3
+import threading
+import time
 import uuid
+from pathlib import Path
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -124,4 +127,75 @@ def test_export_with_photos_end_to_end(vault_client, db_conn, seed, tmp_path, mo
         assert plain == originals[objs[key]] and len(plain) == size and hashlib.sha256(plain).hexdigest() == sha
         done += 1
     assert done >= 3
-    assert not list((tmp_path / "vault").glob("*.bin")) and job not in vault_export._jobs   # all deleted once every part was sent
+    assert len(list((tmp_path / "vault").glob("*.bin"))) == len(packs) + 1                  # sending alone deletes nothing: a broken download can be repeated
+    for part in ["db", *(f"pack{n}" for n in packs)]:
+        assert client.post(f"/admin/vault/export/{job}/saved/{part}", headers=admin).status_code == 200
+    assert not list((tmp_path / "vault").glob("*.bin")) and job not in vault_export._jobs   # all deleted once the page has every part
+
+
+def _writer(tmp_path, j):
+    """A pack writer wired up as in a real export, with one photo per pack."""
+    _, pub = vault_ref.new_keypair()
+    w = vault_attachments.PackWriter(tmp_path, pub, fetch=lambda key: b"P" * 60_000, target=100_000)
+    w.on_pack = lambda n, pk: j["parts"].__setitem__(f"pack{n}", pk["path"])
+    w.before_pack = lambda: vault_export._wait_for_room(j, w.packs, w.target)
+    return w
+
+
+def test_photos_larger_than_the_disk_quota_leave_while_the_export_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(vault_export, "ON_DISK_MAX_BYTES", 300_000)
+    j = {"parts": {}, "state": "running"}
+    vault_export._jobs["t"] = j
+    w = _writer(tmp_path, j)
+    peak, taken, done = 0, [], threading.Event()
+
+    def page():                                                              # what the page does: take each finished pack, then say so
+        while not (done.is_set() and not j["parts"]):
+            for part in list(j["parts"]):
+                taken.append((part, hashlib.sha256(Path(j["parts"][part]).read_bytes()).hexdigest()))
+                vault_export._part_saved("t", part)
+            time.sleep(0.01)
+    t = threading.Thread(target=page)
+    t.start()
+    try:
+        for i in range(25):
+            w.add(f"photo/{i}", None)
+            peak = max(peak, sum(p.stat().st_size for p in tmp_path.glob("*.bin")))
+        w.finish()
+    finally:
+        done.set()
+        t.join(20)
+        vault_export._jobs.pop("t", None)
+    assert len(w.packs) == 25 and sum(p["size"] for p in w.packs) > 4 * 300_000 and peak <= 300_000
+    assert taken == [(f"pack{n}", p["sha256"]) for n, p in enumerate(w.packs)] and not list(tmp_path.glob("*.bin"))
+
+
+def test_a_full_quota_waits_can_be_stopped_and_gives_up_in_the_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(vault_export, "ON_DISK_MAX_BYTES", 300_000)
+    for how in ("stop", "nobody"):
+        j = {"parts": {}, "state": "running"}
+        w = _writer(tmp_path / how, j)
+        monkeypatch.setattr(vault_export, "COLLECT_WAIT_SECONDS", 0.2 if how == "nobody" else 60)
+        if how == "stop":
+            threading.Timer(0.3, lambda j=j: j.update(stop=True)).start()
+        with pytest.raises(vault_export.Stopped if how == "stop" else vault_export.ExportRefused):
+            for i in range(9):
+                w.add(f"photo/{i}", None)
+        assert j["stage"] == "waiting" and sum(p.stat().st_size for p in (tmp_path / how).glob("*.bin")) <= 300_000
+
+
+def test_one_pack_that_is_larger_than_the_quota_does_not_block_forever(tmp_path, monkeypatch):
+    monkeypatch.setattr(vault_export, "ON_DISK_MAX_BYTES", 10)
+    w = _writer(tmp_path, {"parts": {}})
+    w.add("photo/1", None)
+    assert len(w.finish()) == 1
+
+
+def test_a_new_export_clears_files_that_nobody_can_use_any_more(tmp_path, monkeypatch):
+    monkeypatch.setattr(vault_export, "EXPORT_DIR", tmp_path)
+    for n in ("old", "orphan"):
+        (tmp_path / f"{n}.bin").write_bytes(b"x")
+    mine = {"state": "running", "parts": {}}
+    monkeypatch.setattr(vault_export, "_jobs", {"a": {"state": "ready", "parts": {"db": str(tmp_path / "old.bin")}}, "b": mine})
+    vault_export._clear_old_files(mine)
+    assert not list(tmp_path.glob("*.bin")) and vault_export._jobs == {"b": mine}

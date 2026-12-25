@@ -47,6 +47,10 @@ log = logging.getLogger("vault_export")
 PAYLOAD_FORMAT = "vault-payload-1"
 EXPORT_DIR = Path(os.environ.get("VAULT_EXPORT_DIR", "/tmp/vault-export"))  # nosec B108 - encrypted files only, random names, mode 0600, folder mode 0700, location configurable
 FILE_TTL_SECONDS = 30 * 60
+# The photos can be far larger than the server's temporary space (2 GB on Render, which restarts the whole app when it is exceeded). So each
+# finished pack goes to the browser while the next one is made, and the export waits whenever this much would be on the disk at once.
+ON_DISK_MAX_BYTES = 768 * 1024 * 1024
+COLLECT_WAIT_SECONDS = 30 * 60   # how long a full disk quota waits for somebody to download, before the export gives up
 
 # ------------------------------------------------------------------ what is exported
 # group -> tables. "reference" is always included (names the other groups point at).
@@ -530,16 +534,46 @@ def _discard(jid: str) -> None:
             log.warning("could not delete %s", path)
 
 
-def _part_sent(jid: str, part: str) -> None:
-    """One encrypted file has gone out: delete it from the server; when all have, forget the job."""
+def _part_saved(jid: str, part: str) -> None:
+    """The browser has this encrypted file, complete: delete it from the server; when the export is done and all have gone, forget the job."""
     j = _jobs.get(jid)
     if not j:
         return
     path = j["parts"].pop(part, None)
     if path:
-        Path(path).unlink(missing_ok=True)
-    if not j["parts"]:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            log.warning("could not delete %s", path)
+    if not j["parts"] and j["state"] == "ready":
         _jobs.pop(jid, None)
+
+
+def _clear_old_files(keep: dict) -> None:
+    """A new export voids every earlier one that is not confirmed, so files still waiting from those (or left behind by a restart) only take space."""
+    for jid, j in list(_jobs.items()):
+        if j is not keep and j["state"] != "running":
+            _discard(jid)
+    for p in EXPORT_DIR.glob("*.bin"):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            log.warning("could not delete %s", p)
+
+
+def _wait_for_room(j: dict, packs: list, target: int) -> None:
+    """Before a new pack is started: wait until the finished ones that nobody has downloaded yet leave room for it."""
+    began = time.time()
+    while True:
+        waiting = sum(pk["size"] for n, pk in enumerate(packs) if f"pack{n}" in j["parts"])
+        if not waiting or waiting + target <= ON_DISK_MAX_BYTES:
+            return
+        if j.get("stop"):
+            raise Stopped
+        if time.time() - began > COLLECT_WAIT_SECONDS:
+            raise ExportRefused("Nobody downloaded the finished files for 30 minutes, so the export was stopped. Start it again and keep the export page open until it says Done.")
+        j["stage"] = "waiting"
+        time.sleep(0.5)
 
 
 def cannot_after_move(groups, with_files: bool, mode: str) -> str | None:
@@ -579,10 +613,18 @@ def _run(j: dict, admin: dict, groups, with_files: bool = False, mode: str = "au
             base_state = vault_sync.load_state(cur, base_batch) if use_delta else None
             batch_no = vault_sync.new_batch(cur, "delta" if use_delta else "full", base_batch)
         j.update(batch_no=batch_no, kind="delta" if use_delta else "full", base_batch=base_batch)
+        _clear_old_files(j)
         if with_files:
             from . import attachments, vault_attachments
             if attachments.configured():
-                writer = vault_attachments.PackWriter(EXPORT_DIR, public_key())
+                w = writer = vault_attachments.PackWriter(EXPORT_DIR, public_key())
+
+                def on_pack(n, pk):
+                    j["packs"] = [*j["packs"], {"n": n, "size": pk["size"], "sha256": pk["sha256"]}]
+                    j["parts"][f"pack{n}"] = pk["path"]   # from here on the page can download it
+
+                writer.on_pack = on_pack
+                writer.before_pack = lambda: _wait_for_room(j, w.packs, w.target)
             else:
                 j["files_note"] = "skipped: photo storage is not configured on this server"
 
@@ -601,11 +643,7 @@ def _run(j: dict, admin: dict, groups, with_files: bool = False, mode: str = "au
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(blob)
-        parts = {"db": str(path)}
-        packs = []
-        for n, pk in enumerate(report["packs"]):
-            parts[f"pack{n}"] = pk["path"]
-            packs.append({"n": n, "size": pk["size"], "sha256": pk["sha256"]})
+        packs = [{"n": n, "size": pk["size"], "sha256": pk["sha256"]} for n, pk in enumerate(report["packs"])]
         changes = {t: {"changed": r["delta_rows"], "removed": r["tombstones"]} for t, r in report["tables"].items()
                    if r["delta_rows"] or r["tombstones"]}
         sha = hashlib.sha256(blob).hexdigest()
@@ -619,7 +657,8 @@ def _run(j: dict, admin: dict, groups, with_files: bool = False, mode: str = "au
             vault_sync.save_state(cur, batch_no, report["state"])
             vault_sync.mark_pending(cur, batch_no, export_id.hex(), summary)
             audit(cur, admin, "vault_export_ready", j["id"], {"batch_no": batch_no, "export_id": export_id.hex(), **{k: v for k, v in summary.items() if k != "columns"}})
-        j.update(parts=parts, size=len(blob), export_id=export_id.hex(), sha256=sha, summary=summary["rows"], changes=changes,
+        j["parts"]["db"] = str(path)
+        j.update(size=len(blob), export_id=export_id.hex(), sha256=sha, summary=summary["rows"], changes=changes,
                  snapshot_at=report["meta"]["snapshot_at"], packs=packs, files=report["meta"].get("attachments"), finished=time.time(), state="ready")
     except Exception as e:  # never put the exception text on screen: it could carry data
         if isinstance(e, Stopped):
@@ -627,7 +666,9 @@ def _run(j: dict, admin: dict, groups, with_files: bool = False, mode: str = "au
         else:
             log.exception("vault export failed")
         if writer:
+            writer.on_pack = None
             writer.close_pack()
+        j["parts"].clear()
         leftovers = [*(pk["path"] for pk in (writer.packs if writer else [])), *([str(path)] if path else [])]
         for p in leftovers:       # nobody can collect these any more
             try:
@@ -759,7 +800,7 @@ def start(request: Request, body: GateIn, admin=Depends(ADMIN)):
         if any(j["state"] == "running" for j in _jobs.values()):
             raise HTTPException(409, "An export is already running")
         jid = secrets.token_urlsafe(24)
-        job = _jobs[jid] = {"id": jid, "state": "running", "created": time.time(), "by": admin["username"]}
+        job = _jobs[jid] = {"id": jid, "state": "running", "created": time.time(), "by": admin["username"], "parts": {}, "packs": []}
     with db.cursor() as cur:
         audit(cur, admin, "vault_export_started", jid, {"groups": groups})
     threading.Thread(target=_run, args=(job, admin, groups, body.attachments, body.mode), daemon=True).start()
@@ -814,19 +855,28 @@ def status(job: str, admin=Depends(ADMIN)):
     j = _jobs.get(job)
     if not j:
         raise HTTPException(404, "No such export")
-    return _no_store_json({k: j[k] for k in ("state", "size", "export_id", "sha256", "summary", "snapshot_at", "error", "packs", "files", "stage", "progress", "files_note", "batch_no", "kind", "base_batch", "changes") if k in j})
+    return _no_store_json({"waiting": sorted(j["parts"]), **{k: j[k] for k in ("state", "size", "export_id", "sha256", "summary", "snapshot_at", "error", "packs", "files", "stage", "progress", "files_note", "batch_no", "kind", "base_batch", "changes") if k in j}})
 
 
 def _send(job: str, part: str, filename: str, admin):
     j = _jobs.get(job)
-    if not j or j["state"] != "ready" or part not in j["parts"]:
+    path = j["parts"].get(part) if j else None
+    if not j or not path:
         raise HTTPException(404, "Not ready")
     with db.cursor() as cur:
-        audit(cur, admin, "vault_export_downloaded", job, {"export_id": j["export_id"], "part": part})
-    resp = FileResponse(j["parts"][part], media_type="application/octet-stream", filename=filename)
-    from starlette.background import BackgroundTask
-    resp.background = BackgroundTask(_part_sent, job, part)  # each encrypted file is deleted from the server once it has been sent
-    return _no_store(resp)
+        audit(cur, admin, "vault_export_downloaded", job, {"batch_no": j.get("batch_no"), "part": part})
+    return _no_store(FileResponse(path, media_type="application/octet-stream", filename=filename))
+
+
+@router.post("/export/{job}/saved/{part}")
+def saved(job: str, part: str, admin=Depends(ADMIN)):
+    """The page says that it has this file, whole (it compared the checksum). Only now is the server's copy deleted, so a download that
+    broke off can simply be repeated."""
+    j = _jobs.get(job)
+    if not j or part not in j["parts"]:
+        raise HTTPException(404, "No such file")
+    _part_saved(job, part)
+    return _no_store_json({"ok": True})
 
 
 @router.get("/export/{job}/download")
@@ -838,7 +888,7 @@ def download(job: str, admin=Depends(ADMIN)):
 @router.get("/export/{job}/pack/{n}")
 def download_pack(job: str, n: int, admin=Depends(ADMIN)):
     j = _jobs.get(job)
-    return _send(job, f"pack{n}", f"files-{j['export_id'][:8]}-{n}.bin" if j and "export_id" in j else "files.bin", admin)
+    return _send(job, f"pack{n}", f"files-batch{j['batch_no']}-{n + 1}.bin" if j and j.get("batch_no") else "files.bin", admin)
 
 
 @router.get("/batches")
