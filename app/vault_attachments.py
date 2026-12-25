@@ -29,6 +29,8 @@ class PackWriter:
     def __init__(self, directory: Path, recipient_pub: bytes, fetch=r2_fetch, target: int | None = None):
         self.dir, self.pub, self.fetch, self.target = Path(directory), recipient_pub, fetch, target or PACK_TARGET_BYTES
         self.packs: list[dict] = []
+        self.before_pack: Any = None   # called before a new pack is started: may wait until there is room for it
+        self.on_pack: Any = None       # called with (number, pack) as soon as a pack is complete, so it can leave while the rest is made
         self._f: Any = None
         self._hash: Any = None
         self._size = 0
@@ -36,6 +38,8 @@ class PackWriter:
 
     def _open_pack(self) -> None:
         self.close_pack()
+        if self.before_pack:
+            self.before_pack()
         self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = self.dir / (secrets.token_hex(12) + ".bin")
         self._f = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
@@ -47,6 +51,8 @@ class PackWriter:
             self._f.close()
             self.packs[-1].update(size=self._size, sha256=self._hash.hexdigest())
             self._f = None
+            if self.on_pack:
+                self.on_pack(len(self.packs) - 1, self.packs[-1])
 
     def add(self, object_key: str, expected_sha256: str | None) -> dict:
         """Fetch, check, encrypt and append one file. Never raises for one bad file: the outcome is in the returned entry."""

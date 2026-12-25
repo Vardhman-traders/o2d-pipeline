@@ -297,7 +297,10 @@ def test_full_export_downloads_decrypts_and_leaves_nothing_behind(vault_client, 
     lite = sqlite3.connect(":memory:")
     lite.deserialize(plain)
     assert lite.execute("SELECT count(*) FROM fact_orders WHERE sl_no = ?", (sl,)).fetchone()[0] == 1
-    assert not list((tmp_path / "vault").glob("*.bin"))                     # the server's copy is deleted after sending
+    assert client.get(f"/admin/vault/export/{job}/download", headers=admin).content == raw      # a broken download can be repeated ...
+    assert client.post(f"/admin/vault/export/{job}/saved/db").status_code == 401
+    assert client.post(f"/admin/vault/export/{job}/saved/db", headers=admin).status_code == 200
+    assert not list((tmp_path / "vault").glob("*.bin"))                     # ... until the page says that it has the file
     assert client.get(f"/admin/vault/export/{job}/download", headers=admin).status_code == 404
     with db_conn.cursor() as cur:
         cur.execute("SELECT action, details FROM admin_audit_log WHERE action LIKE 'vault_export_%%' ORDER BY audit_key DESC LIMIT 4")
@@ -375,6 +378,7 @@ def test_another_tab_can_collect_a_finished_export(vault_client, db_conn, seed):
     d = client.get(f"/admin/vault/export/{new}/download", headers=admin)
     assert vault_ref.decrypt_export(d.content, priv)[:15] == b"SQLite format 3"
     assert client.get("/admin/vault/batches", headers=admin).json()[0]["summary"]["sha256"] == hashlib.sha256(d.content).hexdigest()
+    assert client.post(f"/admin/vault/export/{new}/saved/db", headers=admin).status_code == 200
     assert client.get("/admin/vault/current", headers=admin).json() == {"state": "none"}
 
 
