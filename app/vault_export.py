@@ -515,7 +515,22 @@ def _step(j: dict, stage: str, done: int, total: int) -> None:
     """The export moved on: remember how far it is, and stop here if an admin asked for that."""
     if j.get("stop"):
         raise Stopped
-    j.update(stage=stage, progress={"done": done, "total": total}, moved=time.time())
+    now = time.time()
+    if stage == "files":
+        j.setdefault("files_from", (now, done))   # the photos take nearly all the time: the time left is judged from their pace
+    j.update(stage=stage, progress={"done": done, "total": total}, moved=now)
+
+
+def _seconds_left(j: dict) -> int | None:
+    """About how long the photos still take at the pace so far (pauses for downloads included); None until there is a pace to judge from."""
+    if j["state"] != "running" or j.get("stage") not in ("files", "waiting") or "files_from" not in j:
+        return None
+    began, first = j["files_from"]
+    done, total = j["progress"]["done"], j["progress"]["total"]
+    took = time.time() - began
+    if done - first < 5 or took < 5:
+        return None
+    return int(took / (done - first) * (total - done))
 
 
 def _current() -> tuple[str | None, dict | None]:
@@ -817,7 +832,7 @@ def current(admin=Depends(ADMIN)):
     return _no_store_json({
         "state": j["state"], "by": j["by"], "batch_no": j.get("batch_no"), "stage": j.get("stage"), "progress": j.get("progress"),
         "seconds": int((now if j["state"] == "running" else j.get("finished", now)) - j["created"]),
-        "quiet_seconds": int(now - j.get("moved", j["created"])), "stopping": bool(j.get("stop")), "error": j.get("error"),
+        "seconds_left": _seconds_left(j), "quiet_seconds": int(now - j.get("moved", j["created"])), "stopping": bool(j.get("stop")), "error": j.get("error"),
         "files_waiting": len(j.get("parts") or {})})
 
 

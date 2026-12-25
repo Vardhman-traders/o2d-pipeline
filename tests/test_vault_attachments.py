@@ -184,6 +184,24 @@ def test_a_full_quota_waits_can_be_stopped_and_gives_up_in_the_end(tmp_path, mon
         assert j["stage"] == "waiting" and sum(p.stat().st_size for p in (tmp_path / how).glob("*.bin")) <= 300_000
 
 
+def test_time_left_is_judged_from_the_pace_of_the_photos(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(vault_export.time, "time", lambda: now[0])
+    j = {"state": "running"}
+    vault_export._step(j, "tables", 3, 40)
+    assert vault_export._seconds_left(j) is None
+    for done in range(1, 22):
+        vault_export._step(j, "files", done, 101)
+        if done == 3:
+            assert vault_export._seconds_left(j) is None                     # too early to say
+        now[0] += 2
+    assert vault_export._seconds_left(j) == 168                              # 20 photos took 42 seconds, 80 are left
+    j["stage"], now[0] = "waiting", now[0] + 42
+    assert vault_export._seconds_left(j) == 336                              # a pause for slow downloads counts too
+    vault_export._step(j, "saving", 0, 0)
+    assert vault_export._seconds_left(j) is None
+
+
 def test_one_pack_that_is_larger_than_the_quota_does_not_block_forever(tmp_path, monkeypatch):
     monkeypatch.setattr(vault_export, "ON_DISK_MAX_BYTES", 10)
     w = _writer(tmp_path, {"parts": {}})

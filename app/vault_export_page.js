@@ -66,6 +66,12 @@ const el = (id) => document.getElementById(id);
 const wait = (ms) => new Promise(res => setTimeout(res, ms));
 const STAGE = {starting: 'Starting', tables: 'Copying the tables', files: 'Locking photos and documents', locking: 'Locking the data', saving: 'Finishing', waiting: 'Paused until the finished files are downloaded'};
 const ago = (s) => s < 60 ? s + ' seconds' : Math.floor(s / 60) + ' min ' + (s % 60) + ' s';
+const left = (s) => {   // rounded, because it is an estimate
+  if (s.stage !== 'files' && s.stage !== 'waiting') return '';
+  if (s.seconds_left == null) return ' Working out the time left...';
+  const m = Math.ceil(s.seconds_left / 60);
+  return ' About ' + (m <= 1 ? 'a minute' : m < 60 ? m + ' minutes' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min') + ' left.';
+};
 const amount = (s) => (STAGE[s.stage] || 'Working') + (s.progress && s.progress.total ? ': ' + s.progress.done + ' of ' + s.progress.total + ' (' + Math.floor(100 * s.progress.done / s.progress.total) + '%)' : '...');
 let mine = null;   // the job this tab follows and will download
 const showNow = (s) => {
@@ -75,7 +81,7 @@ const showNow = (s) => {
   el('stop').hidden = !run || s.stopping;
   el('collect').hidden = !!mine || !(run || (s.state === 'ready' && s.files_waiting));
   const batch = s.batch_no ? 'Batch ' + s.batch_no + ', started' : 'Started';
-  el('nowtext').textContent = run ? (s.stopping ? 'Stopping... ' : '') + amount(s)
+  el('nowtext').textContent = run ? (s.stopping ? 'Stopping... ' : '') + amount(s) + (s.stopping ? '' : '.' + left(s))
     : s.state === 'ready' ? 'An export is finished. ' + s.files_waiting + ' file(s) are waiting to be downloaded.'
     : s.state === 'failed' ? 'The last export failed (' + s.error + '). See the server log. You can start a new one.'
     : s.state === 'stopped' ? 'The last export was stopped. You can start a new one.' : 'No export is running.';
