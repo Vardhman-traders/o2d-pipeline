@@ -262,6 +262,16 @@ def dashboard(company: str = Query(default=""), date_from: str = Query(default="
             JOIN dim_company c ON c.company_key = t.company_key JOIN dim_payment_mode m ON m.mode_key = t.mode_key
             WHERE {' AND '.join(where)}""", params)
         s = cur.fetchone()
+        # entries that were moved out to the archive and deleted here (app/vault_delete.py) still count in the balances
+        cur.execute("SELECT max(up_to) AS up_to, COALESCE(sum(cash), 0) AS cash_in_hand, COALESCE(sum(bank_typed), 0) AS bank_balance, "
+                    "COALESCE(sum(received), 0) AS received, COALESCE(sum(paid), 0) AS paid, COALESCE(sum(cash_sales), 0) AS cash_sales, "
+                    "COALESCE(sum(bank_sales), 0) AS bank_sales FROM vault_moved_money m JOIN dim_company c ON c.company_key = m.company_key "
+                    "WHERE %s OR c.company_name = %s", (not company or company == "All Companies", company))
+        old = cur.fetchone()
+        whole = not scoped_today and not df and (not dt or old["up_to"] is None or dt >= old["up_to"])
+        if whole:
+            s = {k: s[k] + old[k] for k in s}
+        partly = not scoped_today and not whole and old["up_to"] is not None and (not df or df <= old["up_to"])
         pw, pp = ["t.status = 'Pending'"], []
         if company and company != "All Companies":
             pw.append("c.company_name = %s"); pp.append(company)
@@ -286,6 +296,8 @@ def dashboard(company: str = Query(default=""), date_from: str = Query(default="
         label = "Filtered Summary (Account)" if (df or dt) else "Today's Summary"
     else:
         label = "Filtered Summary" if (df or dt) else "Overall Summary"
+    if partly:
+        label += " - older entries were moved to the archive and are not counted for these dates"
     return {"cashInHand": float(s["cash_in_hand"]), "bankBalance": float(s["bank_balance"]),
             "totalReceived": float(s["received"]), "totalPaid": float(s["paid"]), "cashSales": float(s["cash_sales"]), "bankSales": float(s["bank_sales"]),
             "pendingEntries": pending, "pendingByType": {"all": pending, **by_type}, "scopeLabel": label, "rawCount": raw, "changedAfterMerge": warnings}

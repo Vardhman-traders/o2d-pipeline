@@ -8,10 +8,13 @@
 <link rel="stylesheet" href="/admin/vault/delete/page.css">
 </head>
 <body>
-<h1>Delete the exported data from this server</h1>
-<p class="warn">This permanently removes all orders, payments, expenses, purchases and VT Decor data (and their stored photos) from THIS server.
-It cannot be undone here. It is only allowed after an export was uploaded, checked and confirmed, and nothing has changed since.
-Attendance, salary, logins, settings and the customer and reference lists are never touched.</p>
+<h1>Delete finished, exported records from this server</h1>
+<p class="warn">This permanently removes old, finished records (and their stored photos) from THIS server. It cannot be undone here:
+afterwards the Vault holds the only copy.</p>
+<p><b>Goes:</b> only what is finished, untouched for at least 30 days, and safely in the last confirmed export: delivered and fully settled orders,
+cancelled orders, approved payments, expenses, complete purchases, and the records of completed VT Decor clients that have paid in full.</p>
+<p><b>Stays:</b> everything still being worked on, everything newer, and anything changed since the export. It gets its turn in a later round.
+Balances, client totals and used bill numbers stay right. Attendance, salary, logins, settings and the customer and reference lists are never touched.</p>
 
 <h2>Step 1: Preview (deletes nothing)</h2>
 <label>Export password <input id="pw" type="password" autocomplete="off"></label>
@@ -23,8 +26,8 @@ Attendance, salary, logins, settings and the customer and reference lists are ne
 <h2>Step 2: Delete</h2>
 <p>Needs a preview that is old enough (the cooling-off time) and still valid. Type the phrase exactly, tick the box, then enter the password and a <b>new</b> code above.</p>
 <label>Preview id <input id="plan" type="text" autocomplete="off"></label>
-<label>Type exactly: <b id="phrase">DELETE ALL ORDERS AND MONEY DATA</b> <input id="typed" type="text" autocomplete="off"></label>
-<label><input type="checkbox" id="backups"> I understand database backups and storage versions keep the old data until they expire</label>
+<label>Type exactly: <b id="phrase">DELETE FINISHED RECORDS</b> <input id="typed" type="text" autocomplete="off"></label>
+<label><input type="checkbox" id="backups"> I made sure the Vault shows the last batch, and I understand database backups and storage versions keep the old data until they expire</label>
 <button id="go">Delete permanently</button>
 <pre id="done"></pre>
 <script src="/admin/vault/delete/page.js"></script>

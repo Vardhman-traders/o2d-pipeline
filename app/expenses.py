@@ -79,13 +79,14 @@ def _signed(kind: str, amount) -> float:
 
 def balances(cur, account_key: int | None = None) -> dict[int, dict]:
     """Opening, money in, money out and the balance right now, per account (voided entries left out)."""
-    cur.execute("""SELECT a.account_key, a.account_name, a.opening_balance,
+    cur.execute("""SELECT a.account_key, a.account_name, a.opening_balance + COALESCE(m.topups - m.spent, 0) AS opening_balance,
                           COALESCE(SUM(e.amount) FILTER (WHERE e.kind = 'Topup'), 0) AS topups,
                           COALESCE(SUM(e.amount) FILTER (WHERE e.kind = 'Expense'), 0) AS spent
                    FROM dim_expense_account a
+                   LEFT JOIN vault_moved_expense m ON m.account_key = a.account_key      -- entries moved to the archive: part of the opening
                    LEFT JOIN fact_expense_entry e ON e.account_key = a.account_key AND e.voided_at IS NULL
                    WHERE (%s::int IS NULL OR a.account_key = %s)
-                   GROUP BY a.account_key ORDER BY a.sort_order, lower(a.account_name)""", (account_key, account_key))
+                   GROUP BY a.account_key, m.account_key ORDER BY a.sort_order, lower(a.account_name)""", (account_key, account_key))
     return {r["account_key"]: {"key": r["account_key"], "name": r["account_name"], "opening": float(r["opening_balance"]),
                                "topups": float(r["topups"]), "spent": float(r["spent"]),
                                "balance": round(float(r["opening_balance"]) + float(r["topups"]) - float(r["spent"]), 2)}

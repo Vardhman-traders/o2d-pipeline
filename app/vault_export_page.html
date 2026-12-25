@@ -10,6 +10,15 @@
 <body>
 <h1>Encrypted data export</h1>
 <p class="warn">The file is encrypted before it leaves the server and can only be opened with the offline key. Every use of this page is logged.</p>
+<section id="now" aria-live="polite">
+<h2>Right now</h2>
+<p id="nowtext">Checking...</p>
+<progress id="nowbar" max="100" hidden></progress>
+<p id="nowmore"></p>
+<button id="collect" hidden>Collect its files in this tab</button>
+<button id="stop" hidden>Stop this export</button>
+</section>
+<h2>Export</h2>
 <label>Export password <input id="pw" type="password" autocomplete="off"></label>
 <label>Authenticator code <input id="otp" type="text" inputmode="numeric" maxlength="6" autocomplete="off"></label>
 <fieldset><legend>What to include</legend>
@@ -23,6 +32,7 @@
 <button id="go">Create encrypted export</button>
 <pre id="out"></pre>
 <h2>Batches</h2>
+<p>Show batches also lists each file's sha256 (its matching code), so nothing is lost if you did not copy it.</p>
 <p>After a batch is uploaded to the destination and checked, confirm it here. Until then the next export repeats its changes, so nothing is ever skipped.</p>
 <button id="batches">Show batches</button>
 <label>Batch number to confirm <input id="bn" type="text" inputmode="numeric" maxlength="9" autocomplete="off"></label>

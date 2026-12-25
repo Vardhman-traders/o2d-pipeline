@@ -452,6 +452,9 @@ def module_kpis(viewer=Depends(access.require_page("dashboard_overview"))):
             JOIN dim_txn_type tt ON tt.txn_type_key = t.txn_type_key JOIN dim_company c ON c.company_key = t.company_key
             JOIN dim_payment_mode m ON m.mode_key = t.mode_key""", (ms, ms, ms, today))
         p = cur.fetchone()
+        cur.execute("SELECT COALESCE(sum(cash), 0) AS cash, COALESCE(sum(bank_all), 0) AS bank FROM vault_moved_money")     # moved to the archive, still counts
+        old = cur.fetchone()
+        p = {**p, "cash": p["cash"] + old["cash"], "bank": p["bank"] + old["bank"]}
         cur.execute("""SELECT c.company_name AS name, COALESCE(SUM(CASE WHEN tt.direction = 'in' THEN t.amount ELSE -t.amount END), 0) AS net
                        FROM fact_payment_txn t JOIN dim_date d ON d.date_key = t.txn_date_key
                        JOIN dim_txn_type tt ON tt.txn_type_key = t.txn_type_key JOIN dim_company c ON c.company_key = t.company_key

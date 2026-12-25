@@ -15,4 +15,12 @@ button#plan,button#batches{background:transparent;color:var(--accent)}
 button:hover{filter:brightness(1.08)}
 pre{white-space:pre-wrap;word-break:break-word;background:var(--out-bg);color:var(--out-fg);padding:.9rem 1rem;border-radius:10px;min-height:1.5rem;font:13px/1.55 ui-monospace,Consolas,monospace}
 pre:empty{display:none}
+#now{border:1px solid var(--line);border-radius:10px;background:var(--card);margin:1.2rem 0;padding:.8rem 1rem}
+#now h2{margin:0 0 .3rem;padding:0;border:0}
+#now p{margin:.2rem 0;color:var(--fg)}
+#nowmore{font-size:.9rem}
+#nowmore:empty{display:none}
+progress{width:100%;height:.8rem;accent-color:var(--accent)}
+button#stop{background:transparent;border-color:var(--danger);color:var(--danger)}
+[hidden]{display:none!important}
 .warn{background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--fg);padding:.7rem .9rem;border-radius:10px}

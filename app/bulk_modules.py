@@ -137,6 +137,8 @@ def validate_payments(rows: list[dict]) -> dict:
         users = {r["u"]: r["user_key"] for r in cur.fetchall()}
         cur.execute("SELECT txn_key FROM fact_payment_txn")
         used_ids = {r["txn_key"] for r in cur.fetchall()}
+        cur.execute("SELECT row_key FROM vault_moved_key WHERE table_name = 'fact_payment_txn'")     # moved to the archive: their numbers stay taken
+        used_ids |= {json.loads(r["row_key"])[0] for r in cur.fetchall()}
     seen_ids: dict = {}
     results = []
     for r in rows:

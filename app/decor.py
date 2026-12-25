@@ -220,7 +220,15 @@ def _client_obj(c: dict, paid: float) -> dict:
 
 
 def _paid_map(cur) -> dict[int, float]:
-    cur.execute("SELECT client_key, sum(amount) AS s FROM fact_decor_payment GROUP BY client_key")
+    """What every client paid, including entries that were moved to the archive and deleted here (app/vault_delete.py)."""
+    cur.execute("SELECT client_key, sum(s) AS s FROM (SELECT client_key, amount AS s FROM fact_decor_payment "
+                "UNION ALL SELECT client_key, paid FROM vault_moved_decor) x GROUP BY client_key")
+    return {r["client_key"]: _f(r["s"]) for r in cur.fetchall()}
+
+
+def _spent_map(cur) -> dict[int, float]:
+    cur.execute("SELECT client_key, sum(s) AS s FROM (SELECT client_key, amount AS s FROM fact_decor_expense "
+                "UNION ALL SELECT client_key, spent FROM vault_moved_decor) x GROUP BY client_key")
     return {r["client_key"]: _f(r["s"]) for r in cur.fetchall()}
 
 
@@ -317,11 +325,13 @@ def _drop_objects(files):
 
 
 # ------------------------------------------------------------------ one client in full
-def _stage_rows(cur, c: dict, payments: list[dict], amount: float) -> list[dict]:
+def _stage_rows(cur, c: dict, payments: list[dict], amount: float, old: dict | None = None) -> list[dict]:
     cur.execute("SELECT stage_name, target_pct FROM dim_decor_stage WHERE product_type_key = %s ORDER BY sort_order, stage_key", (c["product_type_key"],))
     got: dict[str, float] = {}
     for pm in payments:
         got[pm["stage"]] = got.get(pm["stage"], 0.0) + pm["amount"]
+    for name, moved in (old["stages"] if old else {}).items():
+        got[name] = got.get(name, 0.0) + _f(moved)
     out = []
     for s in cur.fetchall():
         target = amount * s["target_pct"] / 100 if c["percent_stages"] else 0.0
@@ -389,12 +399,14 @@ def get_client_detail(user, who, p):
         for x in exps:
             x["photos"] = linked.get(("e", x["rowIndex"]), [])
         amount = _f(c["contract_amount"])
-        stages = _stage_rows(cur, c, pays, amount)
+        cur.execute("SELECT paid, spent, stages FROM vault_moved_decor WHERE client_key = %s", (c["client_key"],))
+        old = cur.fetchone()             # entries that were moved to the archive: no longer listed, still in the totals
+        stages = _stage_rows(cur, c, pays, amount, old)
         cur.execute("SELECT r.old_amount, r.new_amount, r.reason, r.created_at, u.display_name FROM fact_decor_revision r "
                     "LEFT JOIN dim_user u ON u.user_key = r.created_by_user_key WHERE r.client_key = %s ORDER BY r.revision_key DESC", (c["client_key"],))
         revisions = [{"date": _dt(x["created_at"]), "oldAmount": _f(x["old_amount"]), "newAmount": _f(x["new_amount"]),
                       "reason": x["reason"] or "", "by": x["display_name"] or ""} for x in cur.fetchall()]
-    paid, spent = sum(x["amount"] for x in pays), sum(x["amount"] for x in exps)
+    paid, spent = sum(x["amount"] for x in pays) + _f(old and old["paid"]), sum(x["amount"] for x in exps) + _f(old and old["spent"])
     client = _client_obj(c, paid)
     client.update({"totalPaid": paid, "totalExpenses": spent, "balance": amount - paid, "grossProfit": paid - spent})
     return {"ok": True, "client": client, "payments": pays, "expenses": exps, "items": items, "stages": stages,
@@ -762,7 +774,9 @@ def get_aging_report(user, who, p):
 def get_monthly_collection(user, who, p):
     with db.cursor() as cur:
         cur.execute("SELECT to_char(p.pay_date, 'YYYY-MM') AS ym, p.amount, c.added_by, c.assigned_to FROM fact_decor_payment p "
-                    "JOIN dim_decor_client c ON c.client_key = p.client_key")
+                    "JOIN dim_decor_client c ON c.client_key = p.client_key "
+                    "UNION ALL SELECT x.key, x.value::numeric, c.added_by, c.assigned_to FROM vault_moved_decor m "
+                    "JOIN dim_decor_client c ON c.client_key = m.client_key, jsonb_each_text(m.months) x")
         rows = cur.fetchall()
     monthly: dict[str, float] = {}
     for r in rows:
@@ -785,8 +799,7 @@ def get_gp_data(user, who, p):
         cur.execute(CLIENT_SQL)
         rows = cur.fetchall()
         paid = _paid_map(cur)
-        cur.execute("SELECT client_key, sum(amount) AS s FROM fact_decor_expense GROUP BY client_key")
-        spent = {r["client_key"]: _f(r["s"]) for r in cur.fetchall()}
+        spent = _spent_map(cur)
     sites = []
     for c in rows:
         if not _visible(who, c):
@@ -810,8 +823,7 @@ def get_business_ledger(user, who, p):
         cur.execute(CLIENT_SQL)
         rows = cur.fetchall()
         paid = _paid_map(cur)
-        cur.execute("SELECT client_key, sum(amount) AS s FROM fact_decor_expense GROUP BY client_key")
-        spent = {r["client_key"]: _f(r["s"]) for r in cur.fetchall()}
+        spent = _spent_map(cur)
         cur.execute("""SELECT p.client_key, p.pay_date, COALESCE(s.stage_name, p.stage_text, '') AS stage, p.amount, COALESCE(m.mode_name, '') AS mode
                        FROM fact_decor_payment p LEFT JOIN dim_decor_stage s ON s.stage_key = p.stage_key
                        LEFT JOIN dim_payment_mode m ON m.mode_key = p.mode_key ORDER BY p.payment_key""")

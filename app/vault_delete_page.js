@@ -9,6 +9,10 @@ const call = (path, body) => fetch('/admin/vault/delete' + path, {
   method: 'POST', headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
 const gate = () => ({password: document.getElementById('pw').value, totp: document.getElementById('otp').value});
 const clearSecrets = () => { document.getElementById('pw').value = ''; document.getElementById('otp').value = ''; };
+const records = (r) => Object.entries(r).map(([kind, why]) => {
+  const stay = Object.entries(why).filter(([k]) => k !== 'leaves').sort((a, b) => b[1] - a[1]);
+  return '  ' + kind + ': ' + (why.leaves || 0) + ' would go' + (stay.length ? ', ' + stay.reduce((n, x) => n + x[1], 0) + ' stay' : '') + stay.map(([k, n]) => '\n      ' + n + ' stay: ' + k).join('');
+}).join('\n');
 const lines = (obj) => Object.entries(obj).map(([k, v]) => '  ' + k + ': ' + v).join('\n');
 
 document.getElementById('preview').onclick = async () => {
@@ -20,9 +24,9 @@ document.getElementById('preview').onclick = async () => {
   let t = j.can_execute ? 'READY. Nothing has been deleted.\n' : 'BLOCKED. Nothing has been deleted, and nothing can be until this is fixed:\n';
   if (j.blockers.length) t += '\nBlocked because:\n' + j.blockers.map(b => ' - ' + b).join('\n') + '\n';
   if (j.warnings.length) t += '\nNote:\n' + j.warnings.map(b => ' - ' + b).join('\n') + '\n';
-  t += '\nConfirmed export batch: ' + j.confirmed_batch + '\n\nWould delete (rows):\n' + lines(j.will_delete);
+  t += '\nConfirmed export batch: ' + j.confirmed_batch + '\nRecords untouched for ' + j.keep_days + ' days or more may go.\n\nWhat would happen:\n' + (records(j.records) || '  nothing') + '\n\nWould delete (rows in each table):\n' + lines(j.will_delete);
   t += '\n\nStored photo/document files: ' + j.stored_files + (j.delete_stored_files ? ' (would be deleted)' : ' (would stay)');
-  t += '\n\nWill NOT be touched (rows now):\n' + lines(j.will_not_touch);
+  t += '\n\nOther tables, not touched (rows now):\n' + lines(j.will_not_touch);
   t += '\n\nEarliest time this preview can be used: ' + j.earliest_execute_at + '\n\nAfter it:\n' + j.after_it.map(b => ' - ' + b).join('\n');
   out.textContent = t;
 };

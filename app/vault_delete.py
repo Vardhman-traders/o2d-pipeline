@@ -1,29 +1,34 @@
 # ruff: noqa: E501
-"""Guarded delete of the data that was exported (orders, payments, expenses, purchases, VT Decor and their stored photos).
+"""Guarded delete of FINISHED records that were exported (orders, payments, expenses, purchases, VT Decor and their stored photos).
+
+Meant to be repeated: export, upload, check, confirm, delete; then again some weeks later. Every round removes only records that are finished
+and untouched for VAULT_KEEP_DAYS (default and minimum 30); app/vault_finished.py says exactly which. The rest stays for the staff.
 
 OFF BY DEFAULT: these routes exist only when the encrypted export is configured AND VAULT_DELETE_ENABLED=1. Nothing happens in one step:
 
-  1. PREVIEW (a "plan"): password + authenticator code. Checks every condition below and records exactly what would be deleted.
+  1. PREVIEW (a "plan"): password + authenticator code. Records exactly which rows would go.
   2. EXECUTE: a plan older than VAULT_DELETE_COOLING_HOURS (default 24) and not older than 7 days, the typed phrase, a tick that
      backups still hold the data, and password + a fresh authenticator code again.
 
-Conditions (all must hold, and are checked again inside the delete itself while the tables are locked):
-  - the last export batch was CONFIRMED (an admin said it was uploaded and checked), and covered orders, money and decor
-  - NOTHING in those tables changed, was added or was removed since that confirmed batch (compared by the same keyed fingerprints)
-  - photos/documents: every stored file was part of the confirmed export, with none missing or damaged (only if their files are to be deleted)
-  - no table outside this scope holds a row that points at data that would be deleted
-  - only tables the export covers can ever be deleted (enforced by a test)
+What must hold (checked in the preview and again inside the delete, while the tables are locked):
+  - the last export batch was CONFIRMED (an admin said it was uploaded and checked), covered everything and included the photos
+  - each row is in that batch exactly as it is now (same keyed fingerprint); a new or edited record simply stays for the next round
+  - its photos were exported intact, and nothing that stays here points at it
+  - the delete only takes rows the preview listed
 
-The delete is ONE transaction: if anything differs from the plan, any table fails, or any table outside the scope would change its row
-count, everything is rolled back and nothing is deleted. Afterwards the space is reclaimed (VACUUM FULL) and the stored files are removed.
-Attendance, salary, logins, permissions, settings, tasks, and the customer and reference lists are never touched.
+The delete is ONE transaction. In it this server also remembers what it needs afterwards (migration 064): totals and checksums so the next
+export still adds up with the old records at the other side, money totals so the balances on the screens do not move, and used bill numbers.
+If anything is off, or any other row count would change, everything is rolled back. Then the space is reclaimed (VACUUM FULL) and the
+stored files are removed. Attendance, salary, logins, settings, tasks and the customer and reference lists are never touched.
 Database backups and storage versioning keep the old data until they expire: that is outside this app and is stated in the preview.
 """
+import json
 import logging
 import os
 import secrets
 import time
 from datetime import timedelta
+from decimal import Decimal
 
 import psycopg2
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -32,22 +37,23 @@ from psycopg2 import sql
 from psycopg2.extras import Json, RealDictCursor
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import db, vault_export, vault_sync
+from . import db, doc_numbers, payments, vault_export, vault_finished, vault_sync
 from .admin import ADMIN, audit
 
 log = logging.getLogger("vault_delete")
 
-PHRASE = "DELETE ALL ORDERS AND MONEY DATA"
+PHRASE = "DELETE FINISHED RECORDS"
 PLAN_MAX_AGE = timedelta(days=7)
 SCOPE_GROUPS = list(vault_export.SELECTABLE_GROUPS)
 # Tables that legitimately change during a delete (bookkeeping and the audit trail); every OTHER table outside the scope must not.
-BOOKKEEPING = {"admin_audit_log", "vault_batch", "vault_row_state", "vault_delete_plan", "vault_delete_files"}
+BOOKKEEPING = {"admin_audit_log", "vault_batch", "vault_row_state", "vault_delete_plan", "vault_delete_files", "vault_delete_row",
+               "vault_moved_total", "vault_moved_key", "vault_moved_money", "vault_moved_expense", "vault_moved_decor", "vault_moved_bill", "vault_moved_ref"}
 PAGE_DIR = os.path.dirname(__file__)
 
 
 def scope_tables() -> list:
-    """The tables whose rows are deleted. Always a subset of what the export covers (a test enforces it)."""
-    names = [t for g in SCOPE_GROUPS for t in vault_export.GROUPS[g] if t != "v_orders_archive"]   # the view is derived data
+    """The tables rows may be deleted from. Always a subset of what the export covers (a test enforces it)."""
+    names = [t for g in SCOPE_GROUPS for t in vault_export.GROUPS[g] if t != "v_orders_archive" and t not in vault_finished.NEVER]   # the view is derived data
     return names + ["file_attachment"]                                                            # only its challan / purchase / decor rows
 
 
@@ -62,15 +68,31 @@ def cooling_hours() -> float:
         return 24.0
 
 
-def _where(table: str):
-    return vault_export.row_filter(table, SCOPE_GROUPS)
-
-
 def _count(cur, table: str) -> int:
-    where, params = _where(table)
-    q = sql.SQL("SELECT count(*) AS n FROM {}").format(sql.Identifier(table))
-    cur.execute(q + sql.SQL(" WHERE " + where) if where else q, params)
+    cur.execute(sql.SQL("SELECT count(*) AS n FROM {}").format(sql.Identifier(table)))
     return cur.fetchone()["n"]
+
+
+def _pk(cur, table: str) -> str:
+    cur.execute("SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) "
+                "WHERE i.indrelid = %s::regclass AND i.indisprimary", (table,))
+    cols = [r["attname"] for r in cur.fetchall()]
+    if len(cols) != 1:
+        raise RuntimeError(f"{table}: needs a primary key of one column")
+    return cols[0]
+
+
+def _links(cur) -> list:
+    """Every foreign key: child, child_col, parent, parent_col, ncols."""
+    cur.execute("""SELECT c.conrelid::regclass::text AS child, c.confrelid::regclass::text AS parent, cardinality(c.conkey) AS ncols,
+                          (SELECT attname FROM pg_attribute WHERE attrelid = c.conrelid AND attnum = c.conkey[1]) AS child_col,
+                          (SELECT attname FROM pg_attribute WHERE attrelid = c.confrelid AND attnum = c.confkey[1]) AS parent_col
+                   FROM pg_constraint c WHERE c.contype = 'f'""")
+    return cur.fetchall()
+
+
+def _ids(row_keys) -> list:
+    return sorted(vault_finished.key_of(k) for k in row_keys)
 
 
 def delete_order(cur) -> list:
@@ -91,30 +113,19 @@ def delete_order(cur) -> list:
     return order
 
 
-def outside_references(cur) -> list:
-    """Rows in tables OUTSIDE the scope that point at rows that would be deleted. Empty is required."""
-    scope = set(scope_tables())
-    cur.execute("""SELECT c.conrelid::regclass::text AS child, c.confrelid::regclass::text AS parent, c.confdeltype AS action,
-                          cardinality(c.conkey) AS ncols,
-                          (SELECT attname FROM pg_attribute WHERE attrelid = c.conrelid AND attnum = c.conkey[1]) AS child_col,
-                          (SELECT attname FROM pg_attribute WHERE attrelid = c.confrelid AND attnum = c.confkey[1]) AS parent_col
-                   FROM pg_constraint c WHERE c.contype = 'f'""")
-    found = []
-    for r in cur.fetchall():
-        if r["parent"] in scope and r["child"] not in scope:
-            if r["ncols"] != 1:
-                found.append({"table": r["child"], "reason": "a multi-column link into the data to delete: not supported, so refused"})
-                continue
-            where, params = _where(r["parent"])
-            inner = sql.SQL("SELECT {} FROM {}").format(sql.Identifier(r["parent_col"]), sql.Identifier(r["parent"]))
-            if where:
-                inner = inner + sql.SQL(" WHERE " + where)
-            q = sql.SQL("SELECT count(*) AS n FROM {} WHERE {} IN (").format(sql.Identifier(r["child"]), sql.Identifier(r["child_col"])) + inner + sql.SQL(")")
-            cur.execute(q, params)
-            n = cur.fetchone()["n"]
-            if n:
-                found.append({"table": r["child"], "column": r["child_col"], "rows": n,
-                              "reason": f"{n} row(s) in {r['child']} point at data that would be deleted"})
+def held(cur, leave: dict) -> set:
+    """{(table, row key)} of rows chosen to leave that a row which STAYS points at (for example an attendance record using a decor photo)."""
+    scope, found = set(scope_tables()), set()
+    for r in _links(cur):
+        if r["parent"] not in scope or not leave.get(r["parent"]):
+            continue
+        if r["ncols"] != 1 or r["parent_col"] != _pk(cur, r["parent"]):
+            raise RuntimeError(f"{r['child']} points at {r['parent']} in a way this delete does not support")
+        going = leave.get(r["child"], set()) if r["child"] in scope else set()
+        child_key = sql.Identifier(_pk(cur, r["child"])) if going else sql.SQL("NULL")
+        cur.execute(sql.SQL("SELECT {} AS parent, {} AS child FROM {} WHERE {} = ANY(%s)").format(
+            sql.Identifier(r["child_col"]), child_key, sql.Identifier(r["child"]), sql.Identifier(r["child_col"])), (_ids(leave[r["parent"]]),))
+        found |= {(r["parent"], vault_finished.rk(x["parent"])) for x in cur.fetchall() if x["child"] is None or vault_finished.rk(x["child"]) not in going}
     return found
 
 
@@ -130,111 +141,201 @@ def other_counts(cur) -> dict:
     return out
 
 
-def current_fingerprints(conn, groups, key: bytes) -> dict:
-    """The keyed fingerprint of every exported row as it is right now, in the SAME way the export computed them."""
-    out: dict = {}
-    for table, only in vault_export.tables_for(groups).items():
+def _rows(conn, groups, moved: dict, only=None):
+    """Every exported row as it is right now, read in the SAME way the export reads it: (table, columns, row key, values, raw row)."""
+    for table, columns in vault_export.tables_for(groups).items():
+        if only is not None and table not in only:
+            continue
         with conn.cursor() as cur:
-            cols = vault_export._columns(cur, table, only)
-            names = [c for c, _ in cols]
+            cols = vault_export.layout(cur, table, columns, moved)
+            names = [c for c, _, _ in cols]
             key_idx = [names.index(c) for c in vault_export.key_columns(cur, table, names)]
-        where, params = vault_export.row_filter(table, groups)
-        query = sql.SQL("SELECT {} FROM {}").format(sql.SQL(", ").join(sql.Identifier(c) for c in names), sql.Identifier(table))
-        if where:
-            query = query + sql.SQL(" WHERE " + where)
-        fps: dict = {}
+            query, params = vault_export.rows_query(cur, table, cols, groups)
         with conn.cursor(name="vdel_" + secrets.token_hex(4)) as stream:
-            stream.itersize = 5000
+            stream.itersize = 1000
             stream.execute(query, params)
             for row in stream:
                 vals = tuple(vault_export.to_sqlite(v) for v in row)
-                fps[vault_export.row_key_text(vals[i] for i in key_idx)] = vault_export.fingerprint(key, table, vals)
-        out[table] = fps
-    return out
+                yield table, cols, vault_export.row_key_text(vals[i] for i in key_idx), vals, row
 
 
-def changes_since(base: dict, now: dict) -> dict:
-    out = {}
-    for table in set(base) | set(now):
-        b, n = base.get(table, {}), now.get(table, {})
-        new = sum(1 for k in n if k not in b)
-        gone = sum(1 for k in b if k not in n)
-        changed = sum(1 for k, fp in n.items() if k in b and b[k] != fp)
-        if new or gone or changed:
-            out[table] = {"new": new, "removed": gone, "changed": changed}
-    return out
+def current_fingerprints(conn, groups, key: bytes, moved: dict) -> tuple[dict, dict]:
+    """({table: {row key: fingerprint}}, {table: [column names]}) right now."""
+    fps: dict = {t: {} for t in vault_export.tables_for(groups)}
+    columns: dict = {}
+    for table, cols, rk, vals, _ in _rows(conn, groups, moved):
+        fps[table][rk] = vault_export.fingerprint(key, table, vals)
+        columns.setdefault(table, [c for c, _, _ in cols])
+    return fps, columns
 
 
-def files_coverage(cur) -> list:
-    """Reasons the stored files were NOT fully exported (empty = every file of the confirmed export chain was included and intact)."""
-    cur.execute("SELECT batch_no, kind, summary FROM vault_batch WHERE status = 'confirmed' ORDER BY batch_no")
-    chain = cur.fetchall()
-    start = max((i for i, b in enumerate(chain) if b["kind"] == "full"), default=0)
-    problems = []
-    for b in chain[start:]:
-        f = (b["summary"] or {}).get("files")
-        if f is None:
-            problems.append(f"photos and documents were not part of batch {b['batch_no']}")
-        elif f.get("missing") or f.get("checksum_differs"):
-            problems.append(f"batch {b['batch_no']}: {f.get('missing', 0)} file(s) were missing and {f.get('checksum_differs', 0)} damaged when exported")
-    return problems
-
-
-def object_keys(cur) -> list:
-    keys: set = set()
+def object_keys(cur, leave: dict) -> list:
+    """The stored files of the rows that leave, except a file that a row which stays also uses."""
+    going, staying = set(), set()
     for t in ("order_attachments", "file_attachment"):
-        where, params = _where(t)
-        q = sql.SQL("SELECT object_key FROM {} WHERE object_key IS NOT NULL").format(sql.Identifier(t))
-        cur.execute(q + sql.SQL(" AND " + where) if where else q, params)
-        keys.update(r["object_key"] for r in cur.fetchall())
-    return sorted(keys)
+        cur.execute(sql.SQL("SELECT {} AS k, object_key FROM {} WHERE object_key IS NOT NULL").format(sql.Identifier(_pk(cur, t)), sql.Identifier(t)))
+        for r in cur.fetchall():
+            (going if vault_finished.rk(r["k"]) in leave.get(t, ()) else staying).add(r["object_key"])
+    return sorted(going - staying)
 
 
-def evaluate(conn, want_files: bool) -> dict:
-    """Everything the preview shows and the delete re-checks. `blockers` must be empty to proceed."""
+def evaluate(conn, want_files: bool, allowed: set | None = None) -> dict:
+    """Everything the preview shows and the delete re-checks. `blockers` must be empty to proceed. allowed: the rows a preview listed."""
     from . import attachments
     key = vault_export._env("VAULT_FINGERPRINT_KEY").encode()
-    out: dict = {"blockers": [], "warnings": []}
+    out: dict = {"blockers": [], "warnings": [], "leave": {}, "tally": {}, "confirmed_batch": None}
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
         base = vault_sync.confirmed(cur)
-        out["confirmed_batch"] = base["batch_no"] if base else None
+        complete, bad = vault_sync.photos(cur)
+        cur.execute("SELECT max(batch_no) AS n FROM vault_batch WHERE status = 'pending'")
+        waiting = cur.fetchone()["n"]
         if not base:
             out["blockers"].append("No export batch has been confirmed yet. Export, upload, validate, then confirm the batch first.")
         else:
-            groups = sorted((base["summary"] or {}).get("groups", []))
+            out["confirmed_batch"] = base["batch_no"]
+            summary = base["summary"] or {}
+            groups = sorted(summary.get("groups", []))
             if groups != sorted(SCOPE_GROUPS):
                 out["blockers"].append(f"The confirmed batch covered {groups}; the delete needs a confirmed export of all of {sorted(SCOPE_GROUPS)}.")
-            else:
-                changes = changes_since(vault_sync.load_state(cur, base["batch_no"]), current_fingerprints(conn, SCOPE_GROUPS, key))
-                scope = set(scope_tables())
-                hard = {t: c for t, c in changes.items() if t in scope}
-                soft = {t: c for t, c in changes.items() if t not in scope and t != "v_orders_archive"}
-                if hard:
-                    out["blockers"].append("Data changed after the confirmed export: " + "; ".join(
-                        f"{t} ({c['new']} new, {c['changed']} changed, {c['removed']} removed)" for t, c in sorted(hard.items()))
-                        + ". Export again, upload, validate and confirm the new batch.")
-                if soft:
-                    out["warnings"].append("Reference lists (kept, not deleted) changed after the export: " + ", ".join(sorted(soft))
-                                           + ". Export again if you want the destination copy to have the latest names.")
-        counts = {t: _count(cur, t) for t in scope_tables()}
-        out["counts"] = counts
-        refs = outside_references(cur)
-        if refs:
-            out["blockers"].append("Other data depends on what would be deleted: " + "; ".join(r["reason"] for r in refs))
-        files = object_keys(cur)
+            elif "columns" not in summary:
+                out["blockers"].append("The confirmed batch was made before this version. Make one more export, upload, validate and confirm it.")
+            elif not complete:
+                out["blockers"].append("The photos and documents were not all part of the confirmed export. Make a full fresh export with photos, upload, validate and confirm it.")
+            elif waiting and waiting > base["batch_no"]:
+                out["blockers"].append(f"Batch {waiting} was exported but not confirmed yet. Upload and validate it, then confirm it.")
+        if not out["blockers"]:
+            moved = vault_sync.moved(cur)
+            now, columns = current_fingerprints(conn, SCOPE_GROUPS, key, moved)
+            exported = vault_sync.load_state(cur, base["batch_no"])
+            for t in columns:                       # after an update of this app: the other side must first get the new columns
+                if columns[t] != summary["columns"].get(t):
+                    exported[t] = {}
+            every = vault_finished.units(cur)
+            while True:
+                out["leave"], out["tally"] = vault_finished.choose(every, now, exported, bad, allowed)
+                stuck = held(cur, out["leave"])
+                if not stuck:
+                    break
+                for u in every:
+                    if u.rows & stuck:
+                        u.stay("something that stays here still points at it")
+            if not out["leave"]:
+                out["blockers"].append("There is nothing to delete: no finished record is old enough and safely exported yet.")
+        out["counts"] = {t: len(out["leave"].get(t, ())) for t in scope_tables()}
+        out["staying"] = {t: _count(cur, t) - out["counts"][t] for t in scope_tables()}
+        files = object_keys(cur, out["leave"])
         out["files_total"] = len(files)
-        will_delete_files = want_files and bool(files)
-        if will_delete_files:
-            if not attachments.configured():
-                out["warnings"].append("Photo storage is not configured on this server, so the stored files cannot be deleted from here; only the database rows go.")
-                will_delete_files = False
-            else:
-                gaps = files_coverage(cur)
-                if gaps:
-                    out["blockers"].append("Stored files were not all exported: " + "; ".join(gaps) + ". Export with photos included first, or choose not to delete the files.")
-        out["delete_files"] = will_delete_files
+        out["files"] = files if want_files else []
+        out["delete_files"] = want_files and bool(files)
+        if out["delete_files"] and not attachments.configured():
+            out["warnings"].append("Photo storage is not configured on this server, so the stored files cannot be deleted from here; only the database rows go.")
+            out["delete_files"], out["files"] = False, []
         out["other_tables"] = other_counts(cur)
     return out
+
+
+# ------------------------------------------------------------------ what this server keeps in mind about the rows that leave
+def remember(conn, cur, leave: dict, batch_no: int) -> None:
+    """Runs just before the delete, in the same transaction (see migration 064)."""
+    moved = vault_sync.moved(cur)
+    totals: dict = {}
+    for table, cols, rk, vals, raw in _rows(conn, SCOPE_GROUPS, moved, only=set(leave)):
+        if rk not in leave[table]:
+            continue
+        t = totals.setdefault(table, {"rows": 0, "digest": 0, "sums": {c: Decimal(0) for c, k, _ in cols if k == "numeric"}, "columns": [[c, k] for c, k, _ in cols]})
+        t["rows"] += 1
+        t["digest"] = (t["digest"] + vault_export.row_digest(vault_export.trimmed(vals))) % vault_export.MOD
+        for (c, k, _), v in zip(cols, raw, strict=True):
+            if k == "numeric" and v is not None:
+                t["sums"][c] += v
+    for table, keys in leave.items():
+        t = totals[table]
+        if t["rows"] != len(keys):
+            raise _Refused(f"{table}: {t['rows']} rows were found but {len(keys)} were chosen")
+        vault_sync.add_moved(cur, table, t["rows"], t["digest"], t["sums"], t["columns"])
+        cur.execute("INSERT INTO vault_moved_key (table_name, row_key) SELECT %s, unnest(%s::text[])", (table, sorted(keys)))
+        cur.execute("DELETE FROM vault_row_state WHERE batch_no = %s AND table_name = %s AND row_key = ANY(%s)", (batch_no, table, sorted(keys)))
+        if cur.rowcount != len(keys):
+            raise _Refused(f"{table}: the record of the confirmed export does not match")
+    _remember_money(cur, _ids(leave.get("fact_payment_txn", ())), _ids(leave.get("fact_expense_entry", ())))
+    _remember_decor(cur, _ids(leave.get("fact_decor_payment", ())), _ids(leave.get("fact_decor_expense", ())))
+    _remember_bills(cur, _ids(leave.get("fact_orders", ())))
+    _remember_names(cur, leave)
+
+
+def _remember_money(cur, txns: list, expenses: list) -> None:
+    """What these entries add to the balances (the same sums as app/payments.py, app/module_admin.py and app/expenses.py)."""
+    sign = "CASE WHEN tt.direction = 'in' THEN 1 ELSE -1 END"
+    cur.execute(f"""
+        INSERT INTO vault_moved_money AS m (company_key, up_to, entries, cash, bank_typed, bank_all, received, paid, cash_sales, bank_sales)
+        SELECT t.company_key, max(d.full_date), count(*),
+               COALESCE(SUM(CASE WHEN m.is_cash THEN {sign} * t.amount END), 0),
+               COALESCE(SUM(CASE WHEN NOT m.is_cash AND NOT from_o2d AND NOT from_decor THEN {sign} * t.amount END), 0),
+               COALESCE(SUM(CASE WHEN NOT m.is_cash AND tt.affects_bank THEN {sign} * t.amount END), 0),
+               COALESCE(SUM(CASE WHEN tt.counts_as_received AND m.is_cash AND NOT from_o2d THEN t.amount END), 0),
+               COALESCE(SUM(CASE WHEN tt.counts_as_paid AND m.is_cash AND NOT from_o2d THEN t.amount END), 0),
+               COALESCE(SUM(CASE WHEN from_o2d AND m.is_cash THEN tt.sales_effect * t.amount END), 0),
+               COALESCE(SUM(CASE WHEN from_o2d AND NOT m.is_cash THEN tt.sales_effect * t.amount END), 0)
+        FROM (SELECT t.*, {payments.FROM_O2D} AS from_o2d, {payments.FROM_DECOR} AS from_decor FROM fact_payment_txn t WHERE t.txn_key = ANY(%s)) t
+        JOIN dim_date d ON d.date_key = t.txn_date_key JOIN dim_txn_type tt ON tt.txn_type_key = t.txn_type_key
+        JOIN dim_payment_mode m ON m.mode_key = t.mode_key
+        WHERE t.status = 'Approved' GROUP BY t.company_key
+        ON CONFLICT (company_key) DO UPDATE SET up_to = GREATEST(m.up_to, EXCLUDED.up_to), entries = m.entries + EXCLUDED.entries,
+            cash = m.cash + EXCLUDED.cash, bank_typed = m.bank_typed + EXCLUDED.bank_typed, bank_all = m.bank_all + EXCLUDED.bank_all,
+            received = m.received + EXCLUDED.received, paid = m.paid + EXCLUDED.paid, cash_sales = m.cash_sales + EXCLUDED.cash_sales,
+            bank_sales = m.bank_sales + EXCLUDED.bank_sales""", (txns,))   # nosec B608 - constant text only
+    cur.execute("""
+        INSERT INTO vault_moved_expense AS m (account_key, topups, spent)
+        SELECT account_key, COALESCE(SUM(amount) FILTER (WHERE kind = 'Topup'), 0), COALESCE(SUM(amount) FILTER (WHERE kind = 'Expense'), 0)
+        FROM fact_expense_entry WHERE entry_key = ANY(%s) AND voided_at IS NULL GROUP BY account_key
+        ON CONFLICT (account_key) DO UPDATE SET topups = m.topups + EXCLUDED.topups, spent = m.spent + EXCLUDED.spent""", (expenses,))
+
+
+def _remember_decor(cur, pays: list, expenses: list) -> None:
+    clients: dict = {}
+
+    def of(client):
+        return clients.setdefault(client, {"paid": Decimal(0), "spent": Decimal(0), "stages": {}, "months": {}})
+    cur.execute("SELECT p.client_key, p.amount, COALESCE(s.stage_name, p.stage_text, '') AS stage, to_char(p.pay_date, 'YYYY-MM') AS month "
+                "FROM fact_decor_payment p LEFT JOIN dim_decor_stage s ON s.stage_key = p.stage_key WHERE p.payment_key = ANY(%s)", (pays,))
+    for r in cur.fetchall():
+        c = of(r["client_key"])
+        c["paid"] += r["amount"]
+        for part, name in (("stages", r["stage"]), ("months", r["month"])):
+            c[part][name] = c[part].get(name, Decimal(0)) + r["amount"]
+    cur.execute("SELECT client_key, sum(amount) AS amount FROM fact_decor_expense WHERE expense_key = ANY(%s) GROUP BY client_key", (expenses,))
+    for r in cur.fetchall():
+        of(r["client_key"])["spent"] += r["amount"]
+    for client, c in clients.items():
+        cur.execute("SELECT stages, months FROM vault_moved_decor WHERE client_key = %s", (client,))
+        old = cur.fetchone()
+        for part in ("stages", "months"):
+            for name, amount in (old[part] if old else {}).items():
+                c[part][name] = c[part].get(name, Decimal(0)) + Decimal(amount)
+        cur.execute("INSERT INTO vault_moved_decor AS m (client_key, paid, spent, stages, months) VALUES (%s, %s, %s, %s, %s) ON CONFLICT (client_key) "
+                    "DO UPDATE SET paid = m.paid + EXCLUDED.paid, spent = m.spent + EXCLUDED.spent, stages = EXCLUDED.stages, months = EXCLUDED.months",
+                    (client, c["paid"], c["spent"], *(json.dumps({k: str(v) for k, v in c[p].items()}) for p in ("stages", "months"))))
+
+
+def _remember_bills(cur, orders: list) -> None:
+    cur.execute("SELECT o.sl_no, o.dc_inv_no, o.bill_series AS chosen, st.bill_series, d.full_date FROM fact_orders o "
+                "JOIN dim_date d ON d.date_key = o.order_received_date_key JOIN dim_submission_type st ON st.submission_type_key = o.submission_type_key "
+                "WHERE o.order_key = ANY(%s) AND st.bill_series IS NOT NULL", (orders,))
+    for r in cur.fetchall():
+        for doc_type in doc_numbers.series_in(r["bill_series"]):
+            n = doc_numbers.number_in(doc_type, r["bill_series"], r["dc_inv_no"], r["chosen"])
+            if n is not None and n < 1 << 63:
+                cur.execute("INSERT INTO vault_moved_bill (doc_type, order_date, doc_no, sl_no) VALUES (%s, %s, %s, %s)", (doc_type, r["full_date"], n, r["sl_no"]))
+
+
+def _remember_names(cur, leave: dict) -> None:
+    """Which customers, people, modes ... the leaving rows name, so the other side can keep those names even if they are deleted here."""
+    scope, lists = set(scope_tables()), set(vault_export.GROUPS["reference"]) - {"file_attachment", "dim_date"}
+    for r in _links(cur):
+        if r["child"] in scope and r["parent"] in lists and leave.get(r["child"]):
+            cur.execute(sql.SQL("INSERT INTO vault_moved_ref (table_name, row_key) SELECT DISTINCT %s, {c}::text FROM {t} WHERE {k} = ANY(%s) AND {c} IS NOT NULL "
+                                "ON CONFLICT DO NOTHING").format(c=sql.Identifier(r["child_col"]), t=sql.Identifier(r["child"]), k=sql.Identifier(_pk(cur, r["child"]))),
+                        (r["parent"], _ids(leave[r["child"]])))
 
 
 # ------------------------------------------------------------------ routes
@@ -316,19 +417,23 @@ def make_plan(request: Request, body: PlanIn, admin=Depends(ADMIN)):
         conn.close()
     plan_id = secrets.token_urlsafe(18)
     with db.cursor() as cur:
+        cur.execute("DELETE FROM vault_delete_row WHERE plan_id IN (SELECT plan_id FROM vault_delete_plan WHERE status <> 'planned' OR created_at < now() - interval '8 days')")
         cur.execute("INSERT INTO vault_delete_plan (plan_id, created_by, status, confirmed_batch, counts, files_total, delete_files, blockers) "
                     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                     (plan_id, admin["username"], "blocked" if ev["blockers"] else "planned", ev["confirmed_batch"],
                      Json(ev["counts"]), ev["files_total"], ev["delete_files"], Json(ev["blockers"])))
+        for t, keys in ev["leave"].items():
+            cur.execute("INSERT INTO vault_delete_row (plan_id, table_name, row_key) SELECT %s, %s, unnest(%s::text[])", (plan_id, t, sorted(keys)))
         audit(cur, admin, "vault_delete_plan", plan_id, {"blocked": bool(ev["blockers"]), "counts": ev["counts"], "files": ev["files_total"]})
         cur.execute("SELECT now() + (%s * interval '1 hour') AS t", (cooling_hours(),))
         earliest = cur.fetchone()["t"]
     return _json({"plan_id": plan_id, "can_execute": not ev["blockers"], "blockers": ev["blockers"], "warnings": ev["warnings"],
-                  "confirmed_batch": ev["confirmed_batch"], "will_delete": ev["counts"], "stored_files": ev["files_total"],
+                  "confirmed_batch": ev["confirmed_batch"], "will_delete": ev["counts"], "will_stay": ev["staying"], "records": ev["tally"],
+                  "keep_days": vault_finished.keep_days(), "stored_files": ev["files_total"],
                   "delete_stored_files": ev["delete_files"], "will_not_touch": ev["other_tables"],
                   "earliest_execute_at": earliest.isoformat(), "phrase_required": PHRASE,
                   "after_it": ["Backups of the database and any storage versioning keep the old data until they expire: purge them too for a complete removal.",
-                               "Screens, reports and alerts on this server that read the deleted data will show nothing; switch off anything that depends on them first."]})
+                               "Balances, client totals and used bill numbers stay right on this server. Lists, searches, charts and date filters here no longer include the deleted records: look those up in the Vault."]})
 
 
 def _fail(plan_id: str, error: str) -> None:
@@ -350,6 +455,8 @@ def execute(request: Request, body: ExecuteIn, admin=Depends(ADMIN)):
     with db.cursor() as cur:
         cur.execute("SELECT *, now() - created_at AS age FROM vault_delete_plan WHERE plan_id = %s", (body.plan_id,))
         plan = cur.fetchone()
+        cur.execute("SELECT table_name, row_key FROM vault_delete_row WHERE plan_id = %s", (body.plan_id,))
+        listed = {(r["table_name"], r["row_key"]) for r in cur.fetchall()}
     if not plan:
         raise HTTPException(404, "No such preview. Make a new one.")
     if plan["status"] != "planned":
@@ -369,25 +476,29 @@ def execute(request: Request, body: ExecuteIn, admin=Depends(ADMIN)):
         conn.autocommit = False
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("SET LOCAL lock_timeout = '20s'")
+            vault_sync.lock(cur)
             order = delete_order(cur)
             for t in order:     # stop all writes to these tables for the few seconds the check and the delete take
                 cur.execute(sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE").format(sql.Identifier(t)))
-            before_other = other_counts(cur)
-            ev = evaluate(conn, plan["delete_files"])
+            before_other, before = other_counts(cur), {t: _count(cur, t) for t in scope_tables()}
+            ev = evaluate(conn, plan["delete_files"], listed)
             if ev["blockers"]:
                 raise _Refused("Conditions no longer hold: " + " ".join(ev["blockers"]))
-            if ev["counts"] != plan["counts"]:
-                raise _Refused("The data changed since the preview (the row counts differ). Make a new preview.")
-            keys = object_keys(cur) if plan["delete_files"] else []
+            vault_sync.supersede_unconfirmed(cur)          # an export being made right now would be built on rows that are about to go
+            leave, keys = ev["leave"], ev["files"]
             for k in keys:
                 cur.execute("INSERT INTO vault_delete_files (plan_id, object_key) VALUES (%s, %s)", (plan["plan_id"], k))
+            remember(conn, cur, leave, ev["confirmed_batch"])
             for t in order:
-                where, params = _where(t)
-                q = sql.SQL("DELETE FROM {}").format(sql.Identifier(t))
-                cur.execute(q + sql.SQL(" WHERE " + where) if where else q, params)
-                deleted[t] = cur.rowcount
-                if deleted[t] != plan["counts"][t]:
-                    raise _Refused(f"{t}: deleted {deleted[t]} rows but the preview said {plan['counts'][t]}")
+                going = _ids(leave.get(t, ()))
+                if going:
+                    cur.execute(sql.SQL("DELETE FROM {} WHERE {} = ANY(%s)").format(sql.Identifier(t), sql.Identifier(_pk(cur, t))), (going,))
+                    if cur.rowcount != len(going):
+                        raise _Refused(f"{t}: deleted {cur.rowcount} rows but {len(going)} were chosen")
+                deleted[t] = len(going)
+            for t in scope_tables():
+                if _count(cur, t) != before[t] - deleted[t]:
+                    raise _Refused(f"Safety stop: more rows of {t} would have gone than were chosen")
             for t, n in other_counts(cur).items():
                 if before_other.get(t) != n:
                     raise _Refused(f"Safety stop: {t} would have changed from {before_other.get(t)} to {n} rows")
@@ -407,7 +518,7 @@ def execute(request: Request, body: ExecuteIn, admin=Depends(ADMIN)):
     finally:
         conn.close()
 
-    result = {"deleted": deleted, "rows_total": sum(deleted.values()), "stored_files": file_cleanup(plan["plan_id"], admin), "space": reclaim(order)}
+    result: dict = {"deleted": deleted, "rows_total": sum(deleted.values()), "stored_files": file_cleanup(plan["plan_id"], admin), "space": reclaim([t for t in order if deleted[t]])}
     result["seconds"] = round(time.time() - started, 1)
     return _json(result)
 
