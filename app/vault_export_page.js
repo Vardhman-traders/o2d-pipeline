@@ -110,10 +110,14 @@ const download = async (job, s) => {
   }
   out.textContent += '\nDone. Keep the sha256 values above to compare after upload. The server has deleted its copies.' + (s.files_note ? '\nNote: ' + s.files_note : '');
 };
+const reason = async (r) => {   // the server explains a 409 itself
+  const j = r.status === 409 ? await r.json().catch(() => ({})) : {};
+  return j.detail && !/already running/.test(j.detail) ? 'Not started. ' + j.detail : why(r.status);
+};
 const gated = async (path) => {   // needs the password and a fresh code; answers null (with the reason on screen) when refused
   const r = await call(path, {method: 'POST', body: body()}); clearSecrets();
   if (r.ok) return r.json();
-  out.textContent = r.status === 404 ? 'There is nothing running or waiting any more.' : why(r.status);
+  out.textContent = r.status === 404 ? 'There is nothing running or waiting any more.' : await reason(r);
   refresh();
   return null;
 };

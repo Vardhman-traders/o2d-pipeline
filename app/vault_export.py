@@ -83,7 +83,8 @@ EXCLUDED = {
     # logins, permissions, settings, internals
     "access_request", "admin_audit_log", "app_config", "app_links", "app_notification", "import_batch", "notify_log",
     "page_access", "role_field_permissions", "role_view_access", "schema_migrations", "user_page_access", "whatsapp_alert",
-    "vault_batch", "vault_row_state", "vault_delete_plan", "vault_delete_files",
+    "vault_batch", "vault_row_state", "vault_delete_plan", "vault_delete_files", "vault_delete_row",
+    "vault_moved_total", "vault_moved_key", "vault_moved_money", "vault_moved_expense", "vault_moved_decor", "vault_moved_bill", "vault_moved_ref",
     "daily_report_run",
     # tasks and checklists (operations, not money or customers)
     "dim_checklist", "dim_checklist_category", "fact_checklist_occurrence", "fact_task", "fact_weekly_plan",
@@ -214,6 +215,14 @@ def _cell(v) -> bytes:
     return (b"B" if isinstance(v, bytes) else b"S") + str(len(b)).encode() + b":" + b
 
 
+def trimmed(values) -> list:
+    """Without the empty cells at the end. A column added later is empty in the rows that already left, so their checksum stays the same."""
+    vals = list(values)
+    while vals and vals[-1] is None:
+        vals.pop()
+    return vals
+
+
 def row_digest(values) -> int:
     h = hashlib.sha256()
     for v in values:
@@ -255,6 +264,42 @@ def _columns(cur, table: str, only):
     return cols
 
 
+class ExportRefused(Exception):
+    """The export cannot be made. The text is ours, never holds data, and is shown to the admin."""
+
+
+def layout(cur, table: str, only, moved: dict | None = None) -> list:
+    """[(column, type, is it still in the table)] in the order it is exported. Once old rows of a table have left, their column order is
+    fixed: a new column goes to the end, and one that was dropped here stays, empty."""
+    cols = _columns(cur, table, only)
+    old = (moved or {}).get(table)
+    if not cols or not old:
+        return [(c, t, True) for c, t in cols]
+    now = dict(cols)
+    out = []
+    for c, t in old["columns"]:
+        if c in now and (_sqlite_type(now[c]) != _sqlite_type(t) or (now[c] == "numeric") != (t == "numeric")):
+            raise ExportRefused(f"The kind of data in {table}.{c} changed after old records were moved out. The export needs an update first.")
+        out.append((c, now.get(c, t), c in now))
+    had = {c for c, _ in old["columns"]}
+    return out + [(c, t, True) for c, t in cols if c not in had]
+
+
+def rows_query(cur, table: str, cols: list, groups):
+    """(query, params) for every row of a table that belongs in the export. For a list that moved records point at (customers, people ...),
+    that includes the entries deleted or merged away here since: the other side still needs their names."""
+    picks = sql.SQL(", ").join(sql.Identifier(c) if here else sql.SQL("NULL") for c, _, here in cols)
+    source = sql.Identifier(table)
+    if table in GROUPS["reference"]:
+        cur.execute("SELECT 1 FROM vault_moved_ref WHERE table_name = %s AND old_row IS NOT NULL LIMIT 1", (table,))
+        if cur.fetchone():
+            source = sql.SQL("(SELECT * FROM {t} UNION ALL SELECT r.* FROM vault_moved_ref k, jsonb_populate_record(NULL::{t}, k.old_row) r "
+                             "WHERE k.table_name = {n} AND k.old_row IS NOT NULL) AS kept").format(t=sql.Identifier(table), n=sql.Literal(table))
+    query = sql.SQL("SELECT {} FROM {}").format(picks, source)
+    where, params = row_filter(table, groups)
+    return (query + sql.SQL(" WHERE " + where) if where else query), params
+
+
 # A view has no primary key; this says which column identifies its rows.
 KEY_OVERRIDES = {"v_orders_archive": ["order_key"]}
 
@@ -287,7 +332,7 @@ def row_key_text(vals_of_key) -> str:
     return json.dumps(list(vals_of_key), separators=(",", ":"))
 
 
-def _add_attachments(lite, tables, writer, progress, only_new=None, batch_no=0) -> int:
+def _add_attachments(lite, tables, writer, progress, only_new=None, batch_no=0) -> tuple[int, list]:
     """Encrypt every listed photo/document into the packs and record where it went in _vault_files (inside the encrypted database)."""
     rows = []
     for t in ATTACHMENT_TABLES:
@@ -295,21 +340,28 @@ def _add_attachments(lite, tables, writer, progress, only_new=None, batch_no=0) 
             for r in lite.execute(f"SELECT attachment_key, object_key, sha256 FROM {_q(t)} WHERE object_key IS NOT NULL").fetchall():  # nosec B608 - table and column names from our own allowlist, always quoted
                 if only_new is None or row_key_text([r[0]]) in only_new.get(t, ()):   # a delta carries only files the other side has not got
                     rows.append((t, *r))
+    bad = []
     for i, (t, key, obj, sha) in enumerate(rows):
         e = writer.add(obj, sha)
+        if e["status"] != "ok":
+            bad.append([t, row_key_text([key])])
         lite.execute("INSERT INTO _vault_files VALUES (?,?,?,?,?,?,?,?,?,?)",
                      (e.get("file_id"), t, key, batch_no, e.get("pack"), e.get("offset"), e.get("length"), e.get("size"), e.get("sha256"), e["status"]))
         if progress:
             progress(i + 1, len(rows))
-    return len(rows)
+    return len(rows), bad
 
 
 def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *, fp_key: bytes | None = None,
-                   base_state: dict | None = None, batch_no: int = 0, base_batch: int = 0, on_table=None) -> tuple[bytes, dict]:
+                   base_state: dict | None = None, batch_no: int = 0, base_batch: int = 0, on_table=None,
+                   moved: dict | None = None, moved_keys: dict | None = None, retry: set | None = None, base_columns: dict | None = None) -> tuple[bytes, dict]:
     """One consistent read-only snapshot of the chosen tables -> (SQLite database bytes, report). Nothing touches the disk.
     With base_state (fingerprints as of the last confirmed batch) the image is a DELTA: only new or changed rows, plus tombstones
     for rows that no longer exist. Either way the report holds the full-table row counts, checksums and sums AFTER the batch, so the
     other side can verify what it ends up with, and "state" (the fingerprints to remember) when fp_key is given.
+    moved / moved_keys: what a finished delete already took out of this server (vault_sync.moved). Those rows are only at the other side, so
+    the declared totals are theirs plus the rows here. retry: photos earlier batches could not read. base_columns: the column names the base
+    batch had; a table whose columns changed is sent again in full.
     With a pack_writer, the photos and documents listed in the snapshot are then encrypted into packs (after the database
     transaction is closed, so a slow download never holds a snapshot open on the live database)."""
     tables = tables_for(groups)
@@ -339,31 +391,32 @@ def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *
             for table_no, (table, only) in enumerate(tables.items()):
                 if on_table:
                     on_table(table_no, len(tables))
-                cols = _columns(cur, table, only)
-                if not cols:
+                full_cols = layout(cur, table, only, moved)
+                if not full_cols:
                     raise RuntimeError(f"{table}: not found in the database")
+                cols = [(c, t) for c, t, _ in full_cols]
+                gone_before = (moved or {}).get(table) or {"rows": 0, "digest": 0, "sums": {}}
+                gone_keys = (moved_keys or {}).get(table, ())
+                resend = table in (base_columns or {}) and (base_columns or {})[table] != [c for c, _ in cols]
                 lite.execute(f"CREATE TABLE {_q(table)} (" + ", ".join(f"{_q(c)} {_sqlite_type(t)}" for c, t in cols) + ")")
                 for i, (c, t) in enumerate(cols):
                     lite.execute("INSERT INTO _vault_columns VALUES (?,?,?,?)", (table, i, c, t))
                 numeric_idx = [i for i, (_, t) in enumerate(cols) if t == "numeric"]
-                sums = {cols[i][0]: Decimal(0) for i in numeric_idx}
+                sums = {cols[i][0]: gone_before["sums"].get(cols[i][0], Decimal(0)) for i in numeric_idx}
                 names = [c for c, _ in cols]
                 kcols = key_columns(cur, table, names)
                 key_idx = [names.index(c) for c in kcols]
                 prev = (base_state or {}).get(table, {})
                 fps: dict[str, bytes] = {}
                 fresh: set = set()
-                digest, count, sent = 0, 0, 0
+                digest, count, sent = gone_before["digest"], gone_before["rows"], 0
+                query, params = rows_query(cur, table, full_cols, groups)
                 insert = f"INSERT INTO {_q(table)} VALUES ({', '.join('?' * len(cols))})"  # nosec B608 - table and column names from our own allowlist, always quoted
                 with pg.cursor(name="vault_" + secrets.token_hex(4)) as stream:
-                    stream.itersize = 5000
-                    where, params = row_filter(table, groups)
-                    query = sql.SQL("SELECT {} FROM {}").format(sql.SQL(", ").join(sql.Identifier(c) for c, _ in cols), sql.Identifier(table))
-                    if where:
-                        query = query + sql.SQL(" WHERE " + where)
+                    stream.itersize = 1000
                     stream.execute(query, params)
                     while True:
-                        batch = stream.fetchmany(5000)
+                        batch = stream.fetchmany(1000)
                         if not batch:
                             break
                         out = []
@@ -372,15 +425,17 @@ def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *
                                 if row[i] is not None:
                                     sums[cols[i][0]] += row[i]
                             vals = tuple(to_sqlite(v) for v in row)
-                            digest = (digest + row_digest(vals)) % MOD
+                            digest = (digest + row_digest(trimmed(vals) if moved else vals)) % MOD
                             count += 1
                             if fp_key is not None:
                                 rk = row_key_text(vals[i] for i in key_idx)
+                                if rk in gone_keys:
+                                    raise ExportRefused(f"{table}: a record here has the same internal number as one that was already moved out.")
                                 fp = fingerprint(fp_key, table, vals)
                                 fps[rk] = fp
                                 if delta:
                                     old = prev.get(rk)
-                                    if old == fp:
+                                    if old == fp and not resend and (table, rk) not in (retry or ()):   # (a photo is fetched by its row)
                                         continue          # the other side already has this exact row
                                     if old is None:
                                         fresh.add(rk)
@@ -392,18 +447,22 @@ def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *
                 if fp_key is not None:
                     new_state[table] = fps
                     new_keys[table] = fresh
+                where, params = row_filter(table, groups)
                 shown_filter = (where.replace("%s", json.dumps(params[0])) if where else None)
                 lite.execute("INSERT INTO _vault_tables VALUES (?,?,?,?,?,?,?,?)",
                              (table, count, f"{digest:064x}", json.dumps({k: str(v) for k, v in sums.items()}), shown_filter,
                               json.dumps(kcols), sent, len(gone)))
-                report[table] = {"rows": count, "digest": f"{digest:064x}", "sums": {k: str(v) for k, v in sums.items()}, "filter": shown_filter,
+                report[table] = {"columns": [c for c, _ in cols], "rows": count, "digest": f"{digest:064x}", "sums": {k: str(v) for k, v in sums.items()}, "filter": shown_filter,
                                  "delta_rows": sent, "tombstones": len(gone)}
         pg.rollback()   # the snapshot is copied; release it before any slow photo downloads
         pg.close()
         packs: list = []
+        bad_files: list = []
         attach_meta = None
         if pack_writer is not None:
-            total = _add_attachments(lite, tables, pack_writer, progress, new_keys if delta else None, batch_no)
+            for t, k in retry or ():
+                new_keys.setdefault(t, set()).add(k)
+            total, bad_files = _add_attachments(lite, tables, pack_writer, progress, new_keys if delta else None, batch_no)
             packs = pack_writer.finish()
             lite.executemany("INSERT INTO _vault_packs VALUES (?,?,?,?)", [(batch_no, i, p["sha256"], p["size"]) for i, p in enumerate(packs)])
             attach_meta = {**pack_writer.counts, "listed": total, "packs": len(packs)}
@@ -414,6 +473,8 @@ def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *
             "last_migration": last_migration, "tables": str(len(tables)),
             "rows_total": str(sum(r["rows"] for r in report.values())),
         }
+        if moved:
+            meta["digest_rule"] = "trim"
         if attach_meta is not None:
             meta["attachments"] = attach_meta
         lite.executemany("INSERT INTO _vault_meta VALUES (?,?)", [(k, json.dumps(v) if isinstance(v, (list, dict)) else v) for k, v in meta.items()])
@@ -422,7 +483,7 @@ def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *
         lite.commit()
         data = lite.serialize()
         lite.close()
-        return data, {"meta": meta, "tables": report, "packs": packs, "state": new_state if fp_key is not None else None}
+        return data, {"meta": meta, "tables": report, "packs": packs, "bad_files": bad_files, "state": new_state if fp_key is not None else None}
     finally:
         pg.close()
 
@@ -481,6 +542,18 @@ def _part_sent(jid: str, part: str) -> None:
         _jobs.pop(jid, None)
 
 
+def cannot_after_move(groups, with_files: bool, mode: str) -> str | None:
+    """Once old records were deleted here, the other side holds the only copy: an export may only ever ADD to it."""
+    from . import attachments
+    if mode == "full":
+        return "Old records were already moved out and deleted here, so a full fresh export is no longer possible: it would replace the only copy. Untick it; a normal export adds what is new."
+    if sorted(groups) != sorted(SELECTABLE_GROUPS):
+        return "Old records were already moved out and deleted here, so every export must include orders, money and VT Decor. Tick all three."
+    if not with_files or not attachments.configured():
+        return "Old records were already moved out and deleted here, so every export must include the photos and documents."
+    return None
+
+
 def _run(j: dict, admin: dict, groups, with_files: bool = False, mode: str = "auto") -> None:
     batch_no = None
     writer = None
@@ -489,11 +562,20 @@ def _run(j: dict, admin: dict, groups, with_files: bool = False, mode: str = "au
         _step(j, "starting", 0, 0)
         key = _env("VAULT_FINGERPRINT_KEY").encode()
         with db.cursor() as cur:
+            vault_sync.lock(cur)
+            moved = vault_sync.moved(cur)
+            refuse = cannot_after_move(groups, with_files, mode) if moved else None
+            if refuse:
+                raise ExportRefused(refuse)
+            moved_keys = vault_sync.moved_keys(cur)
+            had_all_photos, bad_photos = vault_sync.photos(cur)
             vault_sync.supersede_unconfirmed(cur)
             base = vault_sync.confirmed(cur)
             # a delta only makes sense on the same set of groups as the batch it builds on; anything else starts a new full baseline
             use_delta = bool(base) and mode == "auto" and sorted(((base or {}).get("summary") or {}).get("groups", [])) == sorted(groups)
             base_batch = int((base or {}).get("batch_no", 0)) if use_delta else 0
+            if moved and not use_delta:
+                raise ExportRefused("Old records were already moved out, but the last confirmed export is missing. Do not export; get help first.")
             base_state = vault_sync.load_state(cur, base_batch) if use_delta else None
             batch_no = vault_sync.new_batch(cur, "delta" if use_delta else "full", base_batch)
         j.update(batch_no=batch_no, kind="delta" if use_delta else "full", base_batch=base_batch)
@@ -508,7 +590,9 @@ def _run(j: dict, admin: dict, groups, with_files: bool = False, mode: str = "au
             _step(j, "files", done, total)
         plain, report = build_snapshot(os.environ["DATABASE_URL"], groups, writer, progress,
                                        fp_key=key, base_state=base_state, batch_no=batch_no, base_batch=base_batch,
-                                       on_table=lambda done, total: _step(j, "tables", done, total))
+                                       on_table=lambda done, total: _step(j, "tables", done, total),
+                                       moved=moved, moved_keys=moved_keys, retry=bad_photos if use_delta else None,
+                                       base_columns=((base or {}).get("summary") or {}).get("columns") if use_delta else None)
         _step(j, "locking", 0, 0)
         blob, export_id = vault_crypto.encrypt_export(plain, public_key())
         del plain
@@ -527,12 +611,14 @@ def _run(j: dict, admin: dict, groups, with_files: bool = False, mode: str = "au
         sha = hashlib.sha256(blob).hexdigest()
         summary = {"groups": list(groups), "kind": j["kind"], "base_batch": base_batch, "bytes": len(blob), "sha256": sha,
                    "rows": {t: r["rows"] for t, r in report["tables"].items()}, "changes": changes, "packs": packs,
-                   "files": report["meta"].get("attachments")}
+                   "files": report["meta"].get("attachments"), "columns": {t: r["columns"] for t, r in report["tables"].items()},
+                   "photos": {"complete": writer is not None and (not use_delta or had_all_photos), "bad": report["bad_files"]}}
         _step(j, "saving", 0, 0)
-        with db.cursor() as cur:   # fingerprints, batch status and audit commit together
+        with db.cursor() as cur:
+            vault_sync.lock(cur)   # fingerprints, batch status and audit commit together
             vault_sync.save_state(cur, batch_no, report["state"])
             vault_sync.mark_pending(cur, batch_no, export_id.hex(), summary)
-            audit(cur, admin, "vault_export_ready", j["id"], {"batch_no": batch_no, "export_id": export_id.hex(), **summary})
+            audit(cur, admin, "vault_export_ready", j["id"], {"batch_no": batch_no, "export_id": export_id.hex(), **{k: v for k, v in summary.items() if k != "columns"}})
         j.update(parts=parts, size=len(blob), export_id=export_id.hex(), sha256=sha, summary=summary["rows"], changes=changes,
                  snapshot_at=report["meta"]["snapshot_at"], packs=packs, files=report["meta"].get("attachments"), finished=time.time(), state="ready")
     except Exception as e:  # never put the exception text on screen: it could carry data
@@ -554,7 +640,7 @@ def _run(j: dict, admin: dict, groups, with_files: bool = False, mode: str = "au
                     vault_sync.mark_failed(cur, batch_no)
             except Exception:
                 log.exception("could not mark batch %s failed", batch_no)
-        j.update(state="stopped" if isinstance(e, Stopped) else "failed", error=type(e).__name__, finished=time.time())
+        j.update(state="stopped" if isinstance(e, Stopped) else "failed", error=str(e) if isinstance(e, ExportRefused) else type(e).__name__, finished=time.time())
 
 
 # ------------------------------------------------------------------ routes
@@ -664,6 +750,10 @@ def _no_store_json(data):
 @router.post("/export")
 def start(request: Request, body: GateIn, admin=Depends(ADMIN)):
     groups = _gate(request, admin, body)
+    with db.cursor() as cur:
+        refuse = cannot_after_move(groups, body.attachments, body.mode) if vault_sync.moved(cur) else None
+    if refuse:
+        raise HTTPException(409, refuse)
     with _jobs_lock:
         _sweep()
         if any(j["state"] == "running" for j in _jobs.values()):

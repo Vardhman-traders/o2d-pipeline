@@ -58,6 +58,11 @@ def number_in(doc_type: str, bill_series: str, dc: str | None, chosen: str | Non
     return int(dc) if dc.isdigit() else None
 
 
+def series_in(bill_series: str) -> tuple:
+    """The series a submission type's orders can belong to ('both' -> Challan and Invoice)."""
+    return {"both": ("Challan", "Invoice"), "goods_return": ("Sales Return Challan", "Sales Return Invoice")}.get(bill_series) or (SERIES[bill_series],)
+
+
 MAX_LISTED = 200          # a typo like 99999 must not produce a list of thousands of "missing" numbers
 
 
@@ -142,6 +147,10 @@ def _check_unused(cur, doc_type: str, dc: str, order_date: date, own_order_key=N
                 (series, doc_type not in RETURN_SERIES, series, doc_type in RETURN_SERIES, tag_of(doc_type),
                  1 if doc_type == "Challan" else 2, dc, lo, hi, own_order_key, own_order_key))
     dup = cur.fetchone()
+    if not dup and int(dc) < 1 << 63:      # a bill whose order was moved out to the archive is still used
+        cur.execute("SELECT sl_no, order_date AS full_date FROM vault_moved_bill WHERE doc_type = %s AND doc_no = %s AND order_date BETWEEN %s AND %s LIMIT 1",
+                    (doc_type, int(dc), lo, hi))
+        dup = cur.fetchone()
     if dup:
         where = f"on {dup['full_date']:%d-%m-%Y}" if doc_type in DAILY else f"in FY {fy_label(order_date)}"
         raise HTTPException(409, f"{doc_type} {dc} is already used {where} (Sl {dup['sl_no']}).")
@@ -196,8 +205,10 @@ def suspected_mismatches(cur, limit: int = 300) -> list[dict]:
             if n is not None:
                 groups.setdefault(series_key(doc_type, r["order_date"]), []).append((n, r))
         for key, members in groups.items():
+            lo, hi = _window(doc_type, members[0][1]["order_date"])
+            old = set(_moved(cur, doc_type, lo, hi))
             for n, r in members:
-                why = suspect_reason(doc_type, n, {m for m, _ in members if m != n})
+                why = suspect_reason(doc_type, n, old | {m for m, _ in members if m != n})
                 if why:
                     out.append({"slNo": r["sl_no"], "dcNo": r["dc_inv_no"], "date": r["order_date"].isoformat(), "series": doc_type,
                                 "type": r["submission_type"], "reason": why})
@@ -205,6 +216,12 @@ def suspected_mismatches(cur, limit: int = 300) -> list[dict]:
 
 
 # ------------------------------------------------------------------ finding gaps
+def _moved(cur, doc_type: str, lo: date | None, hi: date) -> dict[int, date]:
+    """Numbers whose orders were moved out to the archive and deleted here (app/vault_delete.py): used, so never a gap."""
+    cur.execute("SELECT doc_no, order_date FROM vault_moved_bill WHERE doc_type = %s AND order_date BETWEEN COALESCE(%s::date, DATE '1900-01-01') AND %s", (doc_type, lo, hi))
+    return {r["doc_no"]: r["order_date"] for r in cur.fetchall()}
+
+
 def _present(cur, doc_type: str, lo: date, hi: date) -> dict[int, date]:
     cur.execute("SELECT v.dc_inv_no, v.order_date, st.bill_series, o.bill_series AS chosen FROM v_orders_archive v "
                 "JOIN fact_orders o ON o.order_key = v.order_key "
@@ -217,7 +234,7 @@ def _present(cur, doc_type: str, lo: date, hi: date) -> dict[int, date]:
         n = number_in(doc_type, r["bill_series"], r["dc_inv_no"], r.get("chosen"))
         if n is not None:
             out.setdefault(n, r["order_date"])
-    return out
+    return {**_moved(cur, doc_type, lo, hi), **out}
 
 
 def _voided(cur, doc_type: str, key: str) -> set[int]:
@@ -312,6 +329,9 @@ def _present_by_day(cur, lo: date | None, hi: date, doc_type: str = "Challan") -
         n = number_in(doc_type, r["bill_series"], r["dc_inv_no"], r.get("chosen"))
         if n is not None:
             out.setdefault(r["order_date"], {}).setdefault(n, r["order_date"])
+    cur.execute("SELECT doc_no, order_date FROM vault_moved_bill WHERE doc_type = %s AND order_date BETWEEN COALESCE(%s::date, DATE '1900-01-01') AND %s", (doc_type, lo, hi))
+    for r in cur.fetchall():
+        out.setdefault(r["order_date"], {}).setdefault(r["doc_no"], r["order_date"])
     return out
 
 

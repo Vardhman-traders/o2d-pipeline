@@ -4,8 +4,8 @@ Two optional features, both OFF unless switched on, both behind the same lock (a
 
 1. **Encrypted export** (`app/vault_export.py`): turns orders, payments, expenses, purchases, VT Decor, the customer/reference lists and
    their photos into encrypted files that only an offline key can open. This server only holds the public key, so it cannot read them.
-2. **Guarded delete** (`app/vault_delete.py`): removes the exported orders, money and VT Decor data (and their stored photos) from THIS server,
-   but only after an export was uploaded, checked and confirmed, and only if nothing changed since.
+2. **Guarded delete** (`app/vault_delete.py`, `app/vault_finished.py`): removes **finished, old** records (and their stored photos) from THIS server,
+   but only after they were exported, uploaded, checked and confirmed. It is meant to be repeated: every round takes what has become finished since.
 
 ## Switching them on (environment variables)
 | Variable | Meaning |
@@ -17,38 +17,56 @@ Two optional features, both OFF unless switched on, both behind the same lock (a
 | `VAULT_FINGERPRINT_KEY` | 32+ character secret for the row fingerprints; keep it the same for every export. |
 | `VAULT_OPEN_KEYS` | optional: a secret key sequence (6 to 64 characters). An admin types it on the home screen and presses Enter to open the export page, instead of keeping a bookmark. Only the server knows it. |
 | `VAULT_DELETE_ENABLED=1` | a SEPARATE switch that also mounts the delete routes (`/admin/vault/delete/page`). |
+| `VAULT_KEEP_DAYS` | how many days a finished record stays here after its last activity (default and minimum 30). |
 | `VAULT_DELETE_COOLING_HOURS` | wait between a preview and the delete (default 24; 0 only for tests). |
 
 Turn both on for the work window only, then remove them. With them off, none of these routes exist.
 
-## What the delete removes
-All rows of: `fact_orders`, `order_event`, `order_attachments`, `order_doc_read`, `order_reminder`, `fact_challan_upload`, `doc_gap_void`,
-`daily_delivery_report`, `fact_payment_txn`, `payment_push`, `fact_expense_entry`, `fact_purchase_entry`, `fact_extra_work`, the six `fact_decor_*`
-tables, `decor_fixed_expense`, and the `file_attachment` rows of the challan, purchase and decor modules, plus their stored files when asked.
-Only tables the export covers can ever be deleted (a test fails otherwise).
+## One round
+Export (normal, with photos) -> upload to the Vault -> validate there -> confirm the batch here -> preview -> wait 24 h -> delete. Repeat when you like.
+**Update the Vault site before the first export that follows a delete.** An older Vault refuses that batch (nothing breaks, but it will not open).
 
-**Never touched:** attendance and salary, logins and permissions, settings, tasks and checklists, the audit log, and every customer and
-reference list (parties, companies, people, VT Decor clients, payment modes, dates ...). A test proves every other table keeps exactly its rows.
+## What leaves, and what stays
+A record leaves only together with everything that belongs to it, only when nothing happened to it for more than 30 days, and only when the
+confirmed export holds it exactly as it is now, photos included:
+| Leaves | Only if |
+|---|---|
+| an order, with its history, photos, reminders and the Payments entries made from it | Closed (or Cancelled), confirmed by the cashier where that applies, merged into Payments and approved, payment status not an open one (pending, part, credit, due, diary ...) |
+| a VT Decor client's payments, expenses, items, photos, revisions, quotations and their Payments entries | the client is Completed and has paid the contract amount |
+| a typed Payments entry | Approved or Rejected, no warning on it, not in a PENDING / DIARY mode |
+| an expense, a complete purchase with its photos, a challan photo, a daily report, an approved or lost quotation without a client | nothing more |
+
+**Stays:** everything else, with the reason and the number shown in the preview. New or edited records simply wait for a later round.
+**Never leaves:** staff extra-work points, voided bill numbers, VT Decor fixed expenses, the newest order / payment entry / quotation (the next number
+follows it), attendance and salary, logins and permissions, settings, tasks, the audit log, and every customer and reference list.
+
+## What this server remembers (migration 064)
+- `vault_moved_total`, `vault_moved_key`: row counts, checksums and money sums of what left, so each later export states the totals of old + new
+  records together and the Vault can check that it still holds every one of them. The later exports never say "remove" for these rows.
+- `vault_moved_money`, `vault_moved_expense`, `vault_moved_decor`: so cash in hand, bank balance, expense balances and client totals do not move.
+- `vault_moved_bill`: used Challan / Invoice numbers, so they are not reported missing and cannot be used again.
+- `vault_moved_ref`: if a customer, person or list value named by a moved record is later deleted or merged here, its name is kept for the Vault.
+
+What does change here: lists, searches, charts, counts and reports over old dates no longer include what left. The Payments summary says so when a
+chosen period reaches into it. An expense summary for an old period shows the moved entries inside its opening balance.
 
 ## The steps, and what stops each one
-1. **Preview** (password + code). Deletes nothing. Refuses, with the reason, unless:
-   - the last export batch was **confirmed** and covered orders, money and VT Decor;
-   - **nothing changed** in those tables since it: no new, changed or removed row (compared by the same keyed fingerprints);
-   - for deleting stored photos: every file was part of the confirmed export, none missing or damaged;
-   - no table outside the scope has a row pointing at data that would go.
-   A change to a *kept* list (for example a renamed customer) only warns.
+1. **Preview** (password + code). Deletes nothing. Refuses, with the reason, unless the last batch is confirmed, covered orders, money and VT Decor
+   with photos, no newer batch is waiting for confirmation, and there is something to delete.
 2. **Wait** the cooling-off time (default 24 h). A preview older than 7 days is void.
-3. **Delete** (password + a new code + the typed phrase + a tick that backups still hold the data):
-   - the same checks run again while the tables are locked, and the row counts must still equal the preview's;
-   - it is ONE transaction. If anything is off, a table fails, or any table outside the scope would change its row count, **everything is
-     rolled back** and nothing is deleted;
+3. **Delete** (password + a new code + the typed phrase + a tick):
+   - the same checks run again while the tables are locked, and only rows that the preview listed can go;
+   - it is ONE transaction. If anything is off, or any other row count would change, **everything is rolled back**;
+   - an export that happens to be running is thrown away (make it again);
    - afterwards the space is reclaimed (`VACUUM FULL`) and the stored files are removed. Files that could not be removed stay on a list and
      can be retried (`/retry-files`). The preview is single use.
 4. Every step is written to the audit log with counts and ids, never data.
 
+**After the first delete the Vault holds the only copy.** This server then refuses a "full fresh" export, an export without photos, or one without all
+three groups, because those would replace that copy. Never delete a data or photos file from the Vault, and keep a backup of its disk and of the key.
+
 ## What it cannot do
 - **Backups.** Database backups and storage versioning keep the old data until they expire. Purge them (or wait) for a complete removal.
-- **Switch off what depends on the data.** Reports, WhatsApp alerts and screens that read the deleted tables will show nothing or error. Turn
-  them off first.
+- **Switch off what depends on the data.** Reports over old dates no longer include the deleted records.
 - **Undo.** There is no undo here. The only copy afterwards is the encrypted export at the destination, which is why the confirmation step exists.
 - It does not look at the destination. "Confirmed" is an admin's statement, backed by the validation tools, that the upload was checked.
