@@ -88,6 +88,13 @@ def test_crypto_roundtrip_and_public_key_only_server():
 
 
 # ---------------------------------------------------------------- the snapshot
+def _complete(db_conn, *sl_numbers):
+    """Only completed records are exported; a cancelled order is one without needing money, a cashier or a delivery."""
+    with db_conn.cursor() as cur:
+        cur.execute("UPDATE fact_orders SET is_cancelled = true WHERE sl_no = ANY(%s)", (list(sl_numbers),))
+    db_conn.commit()
+
+
 def _seed_rows(client, db_conn, seed):
     shop = login(client, db_conn, "shop")
     today = __import__("app.o2d_screens", fromlist=["x"]).today_ist()
@@ -97,6 +104,7 @@ def _seed_rows(client, db_conn, seed):
         cur.execute("INSERT INTO dim_att_employee (employee_name, phone_number) VALUES (%s, %s)", ("Hidden Emp " + uuid.uuid4().hex[:5], HIDDEN_PHONE))
         cur.execute("UPDATE fact_orders SET amount_received = 12345.67 WHERE sl_no = %s", (sl,))
     db_conn.commit()
+    _complete(db_conn, sl)
     return sl
 
 

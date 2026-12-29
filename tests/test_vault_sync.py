@@ -10,7 +10,7 @@ from tests import vault_ref
 from tests.conftest import bill_no
 from tests.test_o2d_screens import add, client, ensure_date, login, seed  # noqa: F401  (fixtures + helpers)
 from tests.test_vault_attachments import _attach_rows
-from tests.test_vault_export import FP_KEY, GATE_PASSWORD, _seed_rows, _wait_ready, vault_client  # noqa: F401  (fixtures + helpers)
+from tests.test_vault_export import FP_KEY, GATE_PASSWORD, _complete, _seed_rows, _wait_ready, vault_client  # noqa: F401  (fixtures + helpers)
 
 KEY = FP_KEY.encode()
 ALL = list(vault_export.SELECTABLE_GROUPS)
@@ -102,7 +102,7 @@ def test_batch_lifecycle_pending_confirm_delta_and_supersede(vault_client, db_co
     admin, shop = login(client, db_conn, "admin"), login(client, db_conn, "shop")
     today = o2d_screens.today_ist()
     ensure_date(db_conn, today)
-    add(client, shop, today, bill_no())
+    _complete(db_conn, add(client, shop, today, bill_no())["slNo"])
     # 1. nothing confirmed yet: a full batch, waiting for confirmation
     job1, s1 = _export(client, admin, body)
     assert s1["kind"] == "full" and s1["base_batch"] == 0
@@ -131,6 +131,7 @@ def test_batch_lifecycle_pending_confirm_delta_and_supersede(vault_client, db_co
     assert listing[n2]["status"] == "confirmed" and listing[n1]["status"] == "superseded"
     # 4. data changes; the next export is a delta on the confirmed batch
     changed = add(client, shop, today, bill_no())["slNo"]
+    _complete(db_conn, changed)
     job3, s3 = _export(client, admin, body)
     n3 = s3["batch_no"]
     assert s3["kind"] == "delta" and s3["base_batch"] == n2
@@ -141,6 +142,7 @@ def test_batch_lifecycle_pending_confirm_delta_and_supersede(vault_client, db_co
     assert lite.execute("SELECT count(*) FROM fact_orders WHERE sl_no = ?", (changed,)).fetchone()[0] == 1
     # 5. the safety rule: n3 was made but NOT confirmed. Another change, another export: it builds on n2 again, so it repeats n3's rows
     again = add(client, shop, today, bill_no())["slNo"]
+    _complete(db_conn, again)
     job4, s4 = _export(client, admin, body)
     assert s4["kind"] == "delta" and s4["base_batch"] == n2                 # not n3: it was never confirmed
     rows = {r[0] for r in _lite(vault_ref.decrypt_export(_fetch(client, admin, job4), priv)).execute("SELECT sl_no FROM fact_orders")}
@@ -215,7 +217,7 @@ def test_delta_carries_only_new_photos(vault_client, db_conn, seed, monkeypatch)
     asked.clear()
     new_key = f"decor/9/{uuid.uuid4().hex}.jpg"
     with db_conn.cursor() as cur:
-        cur.execute("INSERT INTO file_attachment (module, record_key, kind, object_key, content_type, size_bytes) VALUES ('decor', 9, 'photo', %s, 'image/jpeg', 10)", (new_key,))
+        cur.execute("INSERT INTO file_attachment (module, record_key, kind, object_key, content_type, size_bytes) VALUES ('decor', 0, 'photo', %s, 'image/jpeg', 10)", (new_key,))
     db_conn.commit()
     job, s2 = _export(client, admin, body)
     assert s2["kind"] == "delta" and asked == [new_key]                      # only the new photo was fetched

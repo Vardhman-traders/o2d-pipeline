@@ -1851,7 +1851,7 @@ function buildStatusTabs(){
   const sel = document.getElementById('statusFilter');
   if (!sel) return;
   const opts = [['all', 'All entries'], ['Pending', 'Pending'], ['Approved', 'Approved']];
-  if (currentUser.role === 'Admin') opts.push(['Rejected', 'Rejected']);
+  if (currentUser.role === 'Admin' || currentUser.canManageTxn) opts.push(['Rejected', 'Rejected']);
   sel.innerHTML = opts.map(o => `<option value="${o[0]}">${o[1]}</option>`).join('') +
     '<option id="tabMergeSales" value="merge:sales">Sales</option><option id="tabMergeReturn" value="merge:return">Sales Return</option>' +
     '<option id="tabMergeDecorIn" value="merge:decor_in">VT Decor Received</option><option id="tabMergeDecorOut" value="merge:decor_out">VT Decor Expenses</option>';
@@ -2047,7 +2047,7 @@ function renderRows(rows){
       <td><strong>${rupee(r.Amount)}</strong></td>
       <td title="${esc(r.Mode)}">${modeDisplay}</td>
       <td title="${esc(r.CreatedBy)}">${highlight(r.CreatedBy)}</td>
-      <td>${statusPill}${r.Warning ? (currentUser.role === 'Admin'
+      <td>${statusPill}${r.Warning ? (currentUser.role === 'Admin' || currentUser.canManageTxn
         ? `<span class="flag-warn clickable" title="${esc(r.Warning)} - click to see what changed" onclick="openWarnModal('${esc(r.TxnID)}')">⚠</span>`
         : `<span class="flag-warn" title="${esc(r.Warning)}">⚠</span>`) : ''}</td>
       ${showRemarks ? `<td class="td-remarks">${highlight(r.Remarks||'—')}</td>` : ''}

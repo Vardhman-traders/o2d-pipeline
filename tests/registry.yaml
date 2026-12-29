@@ -155,7 +155,7 @@ entries:
       - tests/test_order_journey.py::test_sent_to_the_company_behaves_like_godown_to_dispatch
       - tests/test_order_journey.py::test_statuses_that_stay_with_the_godown_reach_no_dispatch_screen
       - tests/test_order_journey.py::test_dispatch_for_shop_journey_uses_the_new_label_and_closes_on_the_shop_screen
-      - tests/test_order_journey.py::test_cancelled_goes_straight_to_shop_dispatch_ready_and_never_to_godown_receiving
+      - tests/test_order_journey.py::test_a_cancelled_order_leaves_every_working_screen_at_once
       - tests/test_order_journey.py::test_received_box_shows_to_every_user_of_the_screen_not_only_the_one_who_closed_it
       - tests/test_order_journey.py::test_admin_sees_the_same_lists_per_dispatch_screen
       - tests/test_order_journey.py::test_old_open_orders_stay_on_the_shop_box_but_old_closed_ones_do_not
@@ -368,3 +368,25 @@ entries:
     what: "An employee sees only their own salary, after their own PIN - a signed ten-minute pass names one employee, a wrong or changed pass opens nothing, wrong PINs lock"
     speed: fast
     tests: [tests/test_attendance.py::test_salary_sandwich_advances_and_pins]
+  - id: VAULT-DONE-1
+    what: Only completed records are exported (closed or cancelled orders, approved payments, finished clients ...); open ones stay out with everything that belongs to them, follow once completed, and the preview counts what waits and why
+    speed: slow
+    tests:
+      - tests/test_vault_only_completed.py::test_only_completed_records_are_exported_and_the_preview_says_what_waits
+      - tests/test_vault_only_completed.py::test_an_open_order_follows_once_it_is_closed_and_a_reopened_one_waits_again
+      - tests/test_vault_only_completed.py::test_records_from_before_this_rule_are_taken_out_of_the_copy_until_completed
+      - tests/test_vault_only_completed.py::test_a_payment_entry_shared_with_an_open_record_waits_and_a_row_without_a_client_goes
+  - id: MANAGE-1
+    what: Change list 29 Dec - cancelled orders are not open orders; a deleted member or employee is gone and stays gone; every Manage level has full rights in its area (View only has none); cartage is due only once the order is received, shop and godown both
+    speed: fast
+    tests:
+      - tests/test_manage_rights_and_removal.py::test_cancelled_orders_are_not_open_orders
+      - tests/test_manage_rights_and_removal.py::test_a_member_with_records_in_every_module_can_be_deleted
+      - tests/test_manage_rights_and_removal.py::test_a_member_without_records_leaves_the_database
+      - tests/test_manage_rights_and_removal.py::test_a_removed_and_deleted_attendance_employee_does_not_come_back
+      - tests/test_manage_rights_and_removal.py::test_manage_orders_alone_can_do_everything_to_any_order
+      - tests/test_manage_rights_and_removal.py::test_manage_transactions_and_challans_have_full_rights
+      - tests/test_manage_rights_and_removal.py::test_manage_expenses_checklists_tasks_and_purchases_have_full_rights
+      - tests/test_manage_rights_and_removal.py::test_cartage_shows_only_after_receiving
+      - tests/test_manage_rights_and_removal.py::test_the_dispatch_page_does_not_fill_in_a_receiving_date_by_itself
+      - tests/test_manage_rights_and_removal.py::test_every_action_the_attendance_dashboard_calls_is_in_its_bridge

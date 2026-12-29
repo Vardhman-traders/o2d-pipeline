@@ -2,9 +2,10 @@
 """Where an order shows on each dashboard, step by step (Shop -> Godown -> Dispatch -> Receiving), with dummy orders:
  new order            -> Shop "New Orders" (the tracker) + Godown "Pending Orders", nowhere else
  delivery status set  -> Godown "Under Processing" + the status's "Goes to" dispatch screen (Shop box keeps tracking it):
-                         Godown to Dispatch / Sent to the Company -> Godown Dispatch, Dispatch for Shop / Cancelled -> Shop Dispatch & Receiving,
+                         Godown to Dispatch / Sent to the Company -> Godown Dispatch, Dispatch for Shop -> Shop Dispatch & Receiving,
                          Processing / Delivery for NextDay -> no dispatch screen
  dispatch filled      -> Godown Dispatch: Awaiting receiving there and on Godown Receiving; Shop Dispatch: still "Ready" until receiving is filled
+ cancelled            -> off every one of these screens at once
  receiving filled     -> fully closed: "Received" (Godown Receiving / Shop Dispatch & Receiving), Shop box still shows it until 11 PM
  11 PM clean-up       -> closed orders disappear from every dashboard (the data stays)."""
 from datetime import timedelta
@@ -139,14 +140,21 @@ def test_dispatch_for_shop_journey_uses_the_new_label_and_closes_on_the_shop_scr
     assert _where(client, h, dc) == set()
 
 
-def test_cancelled_goes_straight_to_shop_dispatch_ready_and_never_to_godown_receiving(client, people):
+@pytest.mark.parametrize("before", [None, "Dispatch for Shop", "Godown to Dispatch", "Processing"])
+def test_a_cancelled_order_leaves_every_working_screen_at_once(client, people, before):
     h, today = people
     dc = _dc()
     sl = add(client, h["shop"], today, dc)["slNo"]
+    if before:
+        _status(client, h, sl, before)
     _status(client, h, sl, "Cancelled")
+    assert _where(client, h, dc) == set()
+    assert dc not in {o["dcNo"] for o in client.get("/o2d/godown", headers=h["godown"]).json()["sent"]}
+    # it is found under Cancelled, and a manager can bring it back
+    board = client.get(f"/o2d/admin/kanban?find={dc}", headers=h["admin"]).json()
+    assert board["total"] == 0 and {s["name"]: s["count"] for s in board["stages"] if s["count"]} == {"Cancelled": 1}
+    assert client.put(f"/o2d/orders/{sl}/admin", headers=h["admin"], json={"deliveryStatus": "Dispatch for Shop"}).json()["success"]
     assert _where(client, h, dc) == {"shop:recentOrders", "shop_dispatch:pending"}
-    _dispatch(client, h, "shop_dispatch", sl)
-    assert _where(client, h, dc) == {"shop:recentOrders", "shop_dispatch:pending"}                 # not on Godown Receiving
 
 
 def test_received_box_shows_to_every_user_of_the_screen_not_only_the_one_who_closed_it(client, people, db_conn):

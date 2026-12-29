@@ -15,7 +15,7 @@ from datetime import date, timedelta
 
 from fastapi import HTTPException
 
-from . import roles
+from . import access, roles
 
 SERIES = {"challan": "Challan", "invoice": "Invoice", "both": "Both",
           "sales_return_challan": "Sales Return Challan", "sales_return_invoice": "Sales Return Invoice",
@@ -127,7 +127,7 @@ def validate(cur, user, *, dc_no: str | None, type_name: str | None, order_date:
     if user.get("role") != "admin":       # admins may deliberately enter an unusual number (and fix a wrong one)
         lo, hi = _window(doc_type, order_date)
         why = suspect_reason(doc_type, int(dc), set(_present(cur, doc_type, lo, hi)))
-        if why:
+        if why and not access.can_use(user, "o2d_manage"):     # "Manage orders": the same freedom as an admin
             raise HTTPException(422, why)
 
 

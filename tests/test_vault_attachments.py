@@ -24,7 +24,7 @@ def _attach_rows(db_conn, sl):
         order_key = cur.fetchone()[0]
         for module in ("attendance", "attface", "delegation", "decor", "purchase", "challan"):
             cur.execute("INSERT INTO file_attachment (module, record_key, kind, object_key, content_type, size_bytes, sha256) "
-                        "VALUES (%s, 1, 'photo', %s, 'image/jpeg', 10, NULL)", (module, f"{module}/1/{uuid.uuid4().hex}.jpg"))
+                        "VALUES (%s, 0, 'photo', %s, 'image/jpeg', 10, NULL)", (module, f"{module}/0/{uuid.uuid4().hex}.jpg"))
         cur.execute("INSERT INTO order_attachments (order_key, kind, object_key, content_type, size_bytes) "
                     "VALUES (%s, 'dispatch', %s, 'image/jpeg', 10)", (order_key, f"order/{order_key}/{uuid.uuid4().hex}.jpg"))
     db_conn.commit()
@@ -87,9 +87,9 @@ def test_export_with_photos_end_to_end(vault_client, db_conn, seed, tmp_path, mo
         cur.execute("SELECT 'order_attachments', attachment_key, object_key FROM order_attachments UNION ALL "
                     "SELECT 'file_attachment', attachment_key, object_key FROM file_attachment")
         originals = {obj: (b"PHOTO-" + obj.encode()) * 50 for _, _, obj in cur.fetchall()}
-        decor_key = next(k for k in originals if k.startswith("decor/1/"))
+        decor_key = next(k for k in originals if k.startswith("decor/0/"))
         cur.execute("UPDATE file_attachment SET sha256 = %s WHERE object_key = %s", (hashlib.sha256(originals[decor_key]).hexdigest(), decor_key))
-        missing_key = next(k for k in originals if k.startswith("purchase/1/"))
+        missing_key = next(k for k in originals if k.startswith("purchase/0/"))
     db_conn.commit()
     asked = []
 

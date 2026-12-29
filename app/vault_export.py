@@ -13,6 +13,9 @@ Gate (all four must pass on every request - nothing is remembered between reques
 What leaves this server is encrypted to VAULT_PUBLIC_KEY (base64 of a 65-byte P-256 point). The private key is never here, so this app
 cannot read its own exports. The plain data exists only in memory while the file is built; no plain file is ever written to disk.
 
+Only COMPLETED records travel (vault_finished.Completed): closed or cancelled orders, approved payments, finished clients ... Whatever the staff
+still work on stays here and follows in a later export. A record that is reopened is taken out of the copy again until it is completed.
+
 Which tables go (and which never do) is CLASSIFICATION below. A table that is not listed there fails the test suite, so a new migration
 cannot leak a new table, or silently drop one, without someone deciding.
 """
@@ -37,9 +40,10 @@ import psycopg2
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from psycopg2 import sql
+from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import auth, db, vault_crypto, vault_sync
+from . import auth, db, vault_crypto, vault_finished, vault_sync
 from .admin import ADMIN, audit
 
 log = logging.getLogger("vault_export")
@@ -358,7 +362,8 @@ def _add_attachments(lite, tables, writer, progress, only_new=None, batch_no=0) 
 
 def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *, fp_key: bytes | None = None,
                    base_state: dict | None = None, batch_no: int = 0, base_batch: int = 0, on_table=None,
-                   moved: dict | None = None, moved_keys: dict | None = None, retry: set | None = None, base_columns: dict | None = None) -> tuple[bytes, dict]:
+                   moved: dict | None = None, moved_keys: dict | None = None, retry: set | None = None, base_columns: dict | None = None,
+                   completed_only: bool = False) -> tuple[bytes, dict]:
     """One consistent read-only snapshot of the chosen tables -> (SQLite database bytes, report). Nothing touches the disk.
     With base_state (fingerprints as of the last confirmed batch) the image is a DELTA: only new or changed rows, plus tombstones
     for rows that no longer exist. Either way the report holds the full-table row counts, checksums and sums AFTER the batch, so the
@@ -366,6 +371,7 @@ def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *
     moved / moved_keys: what a finished delete already took out of this server (vault_sync.moved). Those rows are only at the other side, so
     the declared totals are theirs plus the rows here. retry: photos earlier batches could not read. base_columns: the column names the base
     batch had; a table whose columns changed is sent again in full.
+    completed_only: leave out every record that is still being worked on (every real export does; see vault_finished.Completed).
     With a pack_writer, the photos and documents listed in the snapshot are then encrypted into packs (after the database
     transaction is closed, so a slow download never holds a snapshot open on the live database)."""
     tables = tables_for(groups)
@@ -392,6 +398,10 @@ def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *
             snapshot_at = cur.fetchone()[0]  # type: ignore[index]
             cur.execute("SELECT count(*), max(filename) FROM schema_migrations")
             n_migrations, last_migration = cur.fetchone()  # type: ignore[misc]
+            completed = None
+            if completed_only:
+                with pg.cursor(cursor_factory=RealDictCursor) as dicts:      # judged in this same snapshot
+                    completed = vault_finished.Completed(dicts)
             for table_no, (table, only) in enumerate(tables.items()):
                 if on_table:
                     on_table(table_no, len(tables))
@@ -425,10 +435,12 @@ def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *
                             break
                         out = []
                         for row in batch:
+                            vals = tuple(to_sqlite(v) for v in row)
+                            if completed and not completed.may_go(table, row_key_text(vals[i] for i in key_idx)):
+                                continue
                             for i in numeric_idx:
                                 if row[i] is not None:
                                     sums[cols[i][0]] += row[i]
-                            vals = tuple(to_sqlite(v) for v in row)
                             digest = (digest + row_digest(trimmed(vals) if moved else vals)) % MOD
                             count += 1
                             if fp_key is not None:
@@ -477,6 +489,8 @@ def build_snapshot(database_url: str, groups, pack_writer=None, progress=None, *
             "last_migration": last_migration, "tables": str(len(tables)),
             "rows_total": str(sum(r["rows"] for r in report.values())),
         }
+        if completed_only:
+            meta["scope"] = "completed records only"
         if moved:
             meta["digest_rule"] = "trim"
         if attach_meta is not None:
@@ -649,7 +663,8 @@ def _run(j: dict, admin: dict, groups, with_files: bool = False, mode: str = "au
                                        fp_key=key, base_state=base_state, batch_no=batch_no, base_batch=base_batch,
                                        on_table=lambda done, total: _step(j, "tables", done, total),
                                        moved=moved, moved_keys=moved_keys, retry=bad_photos if use_delta else None,
-                                       base_columns=((base or {}).get("summary") or {}).get("columns") if use_delta else None)
+                                       base_columns=((base or {}).get("summary") or {}).get("columns") if use_delta else None,
+                                       completed_only=True)
         _step(j, "locking", 0, 0)
         blob, export_id = vault_crypto.encrypt_export(plain, public_key())
         del plain
@@ -782,20 +797,33 @@ def knock(request: Request, body: KnockIn, admin=Depends(ADMIN)):
     return _no_store_json({"url": "/admin/vault/page"})
 
 
+KIND_GROUP = {"order": "orders", "challan photo": "orders", "daily report": "orders", "payment": "money", "expense": "money", "purchase": "money",
+              "client": "decor", "quotation": "decor"}
+
+
+def _row_key(cur, table: str) -> list:
+    """key_columns for a cursor that returns dicts."""
+    with cur.connection.cursor(cursor_factory=psycopg2.extensions.cursor) as plain:
+        return key_columns(plain, table, tables_for(SELECTABLE_GROUPS)[table] or [c for c, _ in _columns(plain, table, None)])
+
+
 @router.post("/plan")
 def plan(request: Request, body: GateIn, admin=Depends(ADMIN)):
-    """Dry run: exactly which tables would go and how many rows each - and which never go. Nothing is read out."""
+    """Dry run: exactly which tables would go and how many rows each, which never go, and which records wait here because they are not
+    completed yet. Nothing is read out."""
     groups = _gate(request, admin, body)
     wanted = tables_for(groups)
     with db.cursor() as cur:
         counts = {}
+        completed = vault_finished.Completed(cur)
         for t in wanted:
             where, params = row_filter(t, groups)
-            q = sql.SQL("SELECT count(*) AS n FROM {}").format(sql.Identifier(t))
+            key = sql.SQL(", ").join(sql.Identifier(c) for c in _row_key(cur, t))
+            q = sql.SQL("SELECT {} FROM {}").format(key, sql.Identifier(t))
             cur.execute(q + sql.SQL(" WHERE " + where) if where else q, params)
-            counts[t] = cur.fetchone()["n"]
+            counts[t] = sum(completed.may_go(t, row_key_text(to_sqlite(v) for v in r.values())) for r in cur.fetchall())
         audit(cur, admin, "vault_export_plan", None, {"groups": groups})
-    return _no_store_json({"groups": groups, "tables": counts, "never_exported": sorted(EXCLUDED)})
+    return _no_store_json({"groups": groups, "tables": counts, "records": {k: v for k, v in completed.tally.items() if KIND_GROUP[k] in groups}, "never_exported": sorted(EXCLUDED)})
 
 
 def _no_store_json(data):

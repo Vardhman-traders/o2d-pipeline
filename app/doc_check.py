@@ -45,7 +45,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg2.extras import Json
 
-from . import attachments, db, doc_numbers
+from . import access, attachments, db, doc_numbers
 
 log = logging.getLogger("o2d.doccheck")
 router = APIRouter(prefix="/o2d", tags=["o2d-doc-check"])
@@ -541,8 +541,8 @@ def run_doc_check(sl_no: int, refresh: bool = Query(default=False), user=Depends
         raise HTTPException(
             503, "Photo storage is not set up yet, so attached documents cannot be read. Ask the administrator."
         )
-    if refresh and user["role"] != "admin":
-        raise HTTPException(403, "Only an admin can read the documents again.")
+    if refresh and not access.can_use(user, "o2d_manage"):
+        raise HTTPException(403, "Only an admin or an order manager can read the documents again.")
     order = attachments._visible_order(user, sl_no)
     problems = read_pending(order["order_key"], user, refresh)
     return {"ok": True, "problems": problems, **state(order)}

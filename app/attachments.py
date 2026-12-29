@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
-from . import access, auth, db, roles
+from . import access, db, roles
 
 IST = ZoneInfo("Asia/Kolkata")
 log = logging.getLogger("o2d.photos")
@@ -63,7 +63,12 @@ def _bucket() -> str:
 
 def _visible_order(user, sl_no: int) -> dict:
     from . import main
-    return main.get_order(sl_no, archived=None, user=user)  # 404 when missing or not theirs
+    try:
+        return main.get_order(sl_no, archived=None, user=user)  # 404 when missing or not theirs
+    except HTTPException:
+        if not access.can_use(user, "o2d_manage"):
+            raise
+        return main.get_order(sl_no, archived=True, user=user)  # an admin / order manager works on archived orders too
 
 
 def _may_upload(user, kind: str) -> bool:
@@ -162,7 +167,7 @@ async def upload_photo(sl_no: int, request: Request, background: BackgroundTasks
     background for the PERFECT check (doc_check)."""
     if not configured():
         raise HTTPException(503, "Photo storage is not set up yet. Ask the administrator.")
-    if user["role"] != "admin":   # an admin adds photos from All orders > Edit, whatever the stage
+    if not access.can_use(user, "o2d_manage"):   # an admin / order manager adds photos from All orders > Edit, whatever the stage
         if not _may_upload(user, kind):
             raise HTTPException(403, access.NO_ACCESS_MESSAGE)
         access.require_edit(user, *UPLOAD_PAGES[kind])
@@ -188,9 +193,11 @@ def order_photos(sl_no: int, user=Depends(ANY_VIEWER)):
 
 
 @router.delete("/orders/{sl_no}/photos/{attachment_key}")
-def delete_photo(sl_no: int, attachment_key: int, admin=Depends(auth.require_roles("admin"))):
-    """Admin only (the All orders details): remove one photo of an order - the record and the stored file. Recorded in the admin audit log."""
+def delete_photo(sl_no: int, attachment_key: int, admin=Depends(ANY_VIEWER)):
+    """The admin or a person given "O2D - Manage orders" (the All orders details): remove one photo of an order - the record and the stored file. Recorded in the admin audit log."""
     from .admin import audit
+    if not access.can_use(admin, "o2d_manage"):
+        raise HTTPException(403, "Only an admin, or someone given \"Manage orders\", can delete a photo.")
     order = _visible_order(admin, sl_no)
     with db.cursor() as cur:
         cur.execute("DELETE FROM order_attachments WHERE attachment_key = %s AND order_key = %s RETURNING kind, object_key, uploaded_by",

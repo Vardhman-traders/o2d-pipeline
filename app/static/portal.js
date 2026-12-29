@@ -974,8 +974,13 @@ async function renderMembers(panel) {
   };
 
   const remove = async (u) => {
-    if (!(await confirmDialog('Delete ' + u.username + '?', `Permanently removes ${u.display_name}'s account. Note: any orders in their name are not deleted - they are reassigned to you (the admin deleting), and each order's timeline records the change. Use Disable instead if you may need them back. Cannot be undone.`, 'Delete', true))) return;
-    try { const r = await api(`/admin/users/${u.user_key}`, { method: 'DELETE' }); reload(); if (r && r.note) alert(r.note); } catch (ex) { alert(ex.message); }
+    if (!(await confirmDialog('Delete ' + u.username + '?', `Permanently removes ${u.display_name}'s account. Note: any orders in their name are not deleted - they are reassigned to you (the admin deleting), and each order's timeline records the change. Their name stays on older payments, tasks and other records, and they are marked Removed in Attendance. If work is still waiting for them (pending tasks, running checklists) you will be told, and nothing is deleted. Use Disable instead if you may need them back. Cannot be undone.`, 'Delete', true))) return;
+    try { const r = await api(`/admin/users/${u.user_key}`, { method: 'DELETE' }); reload(); if (r && r.note) alert(r.note); }
+    catch (ex) {
+      const ok = h('button', { class: 'btn primary', type: 'button', text: 'OK' });
+      const dlg = dialog(u.display_name + ' was not deleted', [h('p', { text: ex.message })], [ok]);
+      ok.onclick = () => dlg.close();
+    }
   };
 
   const add = () => formDialog({ title: 'Add member', submitLabel: 'Create',

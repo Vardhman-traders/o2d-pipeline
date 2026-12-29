@@ -374,6 +374,6 @@ def test_filtered_excel_export(client, db_conn, seed):
 def test_orders_summary_counts_and_page_gate(client, db_conn, seed):
     admin = login(client, db_conn)
     k = client.get("/admin/orders/summary", headers=admin).json()
-    assert k["total"] == k["active"] + k["archived"]
+    assert k["total"] == k["active"] + k["archived"] + 1 and k["cancelled"] == 1  # cancelled is not active
     assert {"in_progress", "closed", "cancelled"} <= set(k)
     assert client.get("/admin/orders/summary", headers=login(client, db_conn, "shop")).status_code == 403

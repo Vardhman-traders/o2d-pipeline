@@ -29,7 +29,8 @@ SELECT count(*) FILTER (WHERE stage <> 'Cancelled')                      AS orde
                           AND stage <> 'Cancelled')                      AS delivered,
        count(*) FILTER (WHERE stage = 'Closed')                          AS closed,
        COALESCE(sum(amount_received), 0)                                 AS amount_received,
-       COALESCE(sum(cartage), 0)                                         AS cartage,
+       COALESCE(sum(cartage) FILTER (WHERE stage <> 'Cancelled' AND date_of_receiving IS NOT NULL
+                                         AND payment_status IS NOT NULL), 0)     AS cartage,   -- due only once received
        avg(hours_to_deliver)                                             AS avg_hours,
        percentile_cont(0.5) WITHIN GROUP (ORDER BY hours_to_deliver)     AS median_hours,
        percentile_cont(0.9) WITHIN GROUP (ORDER BY hours_to_deliver)     AS p90_hours,

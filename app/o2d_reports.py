@@ -56,7 +56,7 @@ _GODOWN_SIDE = "ds.dispatch_route = 'godown'"
 _GODOWN_RECEIVING = "ds.dispatch_route IS DISTINCT FROM 'shop'"
 _AWAITING_COLS = [("Order date", "order_received_date", 21, "L"), ("DC / Inv No", "dc_inv_no", 21, "L"), ("Address", "shipping_location", 58, "L"),
                   ("Delivered on", "material_delivery_datetime", 30, "L"), ("Delivered by", "delivered_by_full", 50, "L"),
-                  ("Payment status", "payment_status", 28, "L"), ("Cartage (Rs)", "cartage", 24, "R")]
+                  ("Payment status", "payment_status", 28, "L")]   # no cartage: it is not due until the receiving is done
 _RECEIVED_COLS = [("Order date", "order_received_date", 21, "L"), ("DC / Inv No", "dc_inv_no", 21, "L"), ("Address", "shipping_location", 46, "L"),
                   ("Delivery status", "delivery_status", 26, "L"),
                   ("Delivered by", "delivered_by_full", 38, "L"), ("Date received", "date_of_receiving", 24, "L"),
@@ -99,7 +99,7 @@ REPORTS = {
     "receiving-pending": {
         "title": "Awaiting Receiving", "file": "receiving_pending", "color": "#7c3aed", "order": _NEWEST_DELIVERED,
         "sections": [("Delivered, awaiting receiving or payment (shop and godown)", f"{_LIVE} AND {_DELIVERED} AND NOT ({_RECEIVED})", _AWAITING_COLS, False)]},
-    # Cartage reports are built from the cartage data (period = delivery date), see app/o2d_cartage.py
+    # Cartage reports are built from the cartage data (period = date of receiving), see app/o2d_cartage.py
     "cartage-detail": {
         "title": "Cartage - Deliveries & Cartage Paid", "file": "cartage_detail", "color": "#c2410c", "cartage": "detail",
         # same columns as the Archive portal's "Cartage History" PDF: S.No., Date, DC/Inv No., Order Received Date,

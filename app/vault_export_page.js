@@ -44,7 +44,9 @@ document.getElementById('plan').onclick = async () => {
   const r = await call('/plan', {method: 'POST', body: body()}); clearSecrets();
   if (!r.ok) { out.textContent = why(r.status); return; }
   const j = await r.json();
-  out.textContent = Object.entries(j.tables).map(([t, n]) => t + ': ' + n).join('\n') + '\n\nNever exported: ' + j.never_exported.join(', ');
+  const waiting = Object.entries(j.records).map(([kind, why]) => kind + ': ' + (why.completed || 0) + ' completed' +
+    Object.entries(why).filter(([w]) => w !== 'completed').map(([w, n]) => '\n    stays here: ' + n + ' - ' + w).join('')).join('\n');
+  out.textContent = 'Only completed records are exported. The rest stays here and goes in a later export, once it is completed.\n\n' + waiting + '\n\nRows per table:\n' + Object.entries(j.tables).map(([t, n]) => t + ': ' + n).join('\n') + '\n\nNever exported: ' + j.never_exported.join(', ');
 };
 const bout = document.getElementById('bout');
 document.getElementById('batches').onclick = async () => {
