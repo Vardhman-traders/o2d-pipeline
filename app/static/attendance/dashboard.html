@@ -648,6 +648,7 @@ body{font-family:'Plus Jakarta Sans',sans-serif;background:linear-gradient(160de
         <div class="search-box">
           <input id="empListSearch" placeholder="Search by name or role…" oninput="renderEmpList()">
         </div>
+        <label style="display:inline-flex;align-items:center;gap:.4rem;font-size:.82rem;white-space:nowrap"><input type="checkbox" id="empShowRemoved" onchange="renderEmpList()"> Show removed</label>
       </div>
       <div class="tbl-wrap">
         <table class="tbl">
@@ -1493,7 +1494,8 @@ function loadActiveEmployees(){
 }
 function renderEmpList(){
   var q=(document.getElementById('empListSearch').value||'').toLowerCase().trim();
-  var filtered=ALL_EMPS.filter(function(e){return !q||e.name.toLowerCase().indexOf(q)!==-1||(e.role||'').toLowerCase().indexOf(q)!==-1;});
+  var showGone=document.getElementById('empShowRemoved').checked;
+  var filtered=ALL_EMPS.filter(function(e){return e.active||showGone||q;}).filter(function(e){return !q||e.name.toLowerCase().indexOf(q)!==-1||(e.role||'').toLowerCase().indexOf(q)!==-1;});
   var ac=ALL_EMPS.filter(function(e){return e.active;}).length;
   document.getElementById('empCountSub').textContent=ac+' active · '+(ALL_EMPS.length-ac)+' removed · '+ALL_EMPS.length+' total';
   if(!filtered.length){document.getElementById('empListBody').innerHTML='<tr><td colspan="7" style="text-align:center;padding:1.5rem;color:#94a3b8">No match</td></tr>';return;}
@@ -1501,7 +1503,8 @@ function renderEmpList(){
   for(var i=0;i<filtered.length;i++){
     var e=filtered[i];
     var pill=e.active?'<span class="pill green">Active</span>':'<span class="pill gray">Removed</span>';
-    var action=e.active?'<button class="btn btn-sm btn-danger" onclick="doDeleteEmployee(\''+escH(e.name)+'\')">🗑️ Remove</button>':'<button class="btn btn-sm btn-ghost" onclick="doReactivate(\''+escH(e.name)+'\',\''+escH(e.role||'')+'\')">↩️ Restore</button> <button class="btn btn-sm btn-danger" title="Delete this removed employee for good" onclick="doPurgeEmployee(\''+escH(e.name)+'\')">❌ Delete</button>';
+    var ix=ALL_EMPS.indexOf(e);   // the row number, not the name: a name with an apostrophe would break the button
+    var action=e.active?'<button class="btn btn-sm btn-ghost" style="margin:2px" onclick="doDeleteEmployee(ALL_EMPS['+ix+'].name)" title="Leaves the list and can no longer mark attendance; past attendance stays, and they can be restored">🗑️ Remove</button> <button class="btn btn-sm btn-danger" style="margin:2px" title="Delete this employee completely" onclick="doPurgeEmployee(ALL_EMPS['+ix+'].name)">❌ Delete</button>':'<button class="btn btn-sm btn-ghost" onclick="doReactivate(ALL_EMPS['+ix+'].name,ALL_EMPS['+ix+'].role||\'\')">↩️ Restore</button> <button class="btn btn-sm btn-danger" title="Delete this removed employee completely" onclick="doPurgeEmployee(ALL_EMPS['+ix+'].name)">❌ Delete</button>';
     var pl=(e.places&&e.places.length)?escH(e.places.join(', ')):'<span style="color:#94a3b8">Any work place</span>';
     var plBtn=e.active?' <button class="btn btn-sm btn-ghost" onclick="openPlaces(\''+ALL_EMPS.indexOf(e)+'\')">📍 Edit</button>':'';
     var fc=(e.faces?'<span class="pill green">📷 '+e.faces+'</span>':'<span class="pill red">None</span>')+(e.active?' <button class="btn btn-sm btn-ghost" onclick="openFaces('+ALL_EMPS.indexOf(e)+')">📷 Photos</button>':'');
@@ -1580,14 +1583,14 @@ function doAddEmployee(){
     .addEmployee(PWD,name,role);
 }
 function doDeleteEmployee(name){
-  if(!confirm('Remove "'+name+'"?\nPast attendance stays. You can restore anytime.')) return;
+  if(!confirm('Remove "'+name+'"?\nThey leave this list and can no longer mark attendance. Past attendance stays. Tick "Show removed" to restore them or delete them for good.')) return;
   VT.run
     .withSuccessHandler(function(r){ if(r.status==='unauthorized'){logout();return;} if(r.status==='ok'){toast('🗑️ Removed: '+name,'ok');loadEmployeeList();loadActiveEmployees();} else{toast('❌ '+(r.msg||'Failed'),'err');} })
     .withFailureHandler(function(){toast('Connection error','err');})
     .deleteEmployee(PWD,name);
 }
 function doPurgeEmployee(name,force){
-  if(!force && !confirm('Delete "'+name+'" for good?\nThis cannot be undone.')) return;
+  if(!force && !confirm('Delete "'+name+'" for good?\nThis cannot be undone. To only take them off the list and keep their history, use Remove.')) return;
   VT.run
     .withSuccessHandler(function(r){
       if(r.status==='unauthorized'){logout();return;}
@@ -1599,7 +1602,7 @@ function doPurgeEmployee(name,force){
       else { toast('❌ '+(r.msg||'Failed'),'err'); }
     })
     .withFailureHandler(function(){toast('Connection error','err');})
-    .purgeEmployee(PWD,name,!!force);
+    .purgeEmployee(PWD,name,!!force,true);
 }
 function doReactivate(name,role){
   VT.run

@@ -382,19 +382,20 @@ _sync_at = 0.0
 
 def sync_members(force: bool = False) -> None:
     """Keep the attendance employee list in step with the portal members: a member with the same name is linked to the existing
-    employee, any other member is added, a renamed member renames the employee, a disabled member is made inactive. At most every 5 s."""
+    employee, any other member is added, a renamed member renames the employee, a disabled member is made inactive. A member whose
+    employee was deleted for good (attendance_excluded) is not added back. At most every 5 s."""
     global _sync_at
     if not force and _time.time() - _sync_at < 5:
         return
     _sync_at = _time.time()
     d = auth.DISABLED_HASH
     with db.cursor() as cur:
-        cur.execute(f"""UPDATE dim_att_employee e SET user_key = u.user_key FROM dim_user u
-                        WHERE e.user_key IS NULL AND {_ELIGIBLE} AND lower(btrim(e.employee_name)) = lower(btrim(u.display_name))
+        cur.execute(f"""UPDATE dim_att_employee e SET user_key = u.user_key, is_active = true FROM dim_user u
+                        WHERE e.user_key IS NULL AND NOT u.attendance_excluded AND {_ELIGIBLE} AND lower(btrim(e.employee_name)) = lower(btrim(u.display_name))
                           AND NOT EXISTS (SELECT 1 FROM dim_att_employee x WHERE x.user_key = u.user_key)""", (d,))
         cur.execute(f"""INSERT INTO dim_att_employee (employee_name, role_title, user_key)
                         SELECT DISTINCT ON (lower(btrim(u.display_name))) left(btrim(u.display_name), 100), initcap(replace(u.role, '_', ' ')), u.user_key
-                        FROM dim_user u WHERE {_ELIGIBLE} AND btrim(u.display_name) <> ''
+                        FROM dim_user u WHERE {_ELIGIBLE} AND NOT u.attendance_excluded AND btrim(u.display_name) <> ''
                           AND NOT EXISTS (SELECT 1 FROM dim_att_employee x WHERE x.user_key = u.user_key)
                           AND NOT EXISTS (SELECT 1 FROM dim_att_employee x WHERE lower(btrim(x.employee_name)) = lower(btrim(u.display_name)))
                         ORDER BY lower(btrim(u.display_name)), u.user_key""", (d,))
@@ -1402,6 +1403,7 @@ def add_employee(user, name, role):
     if not clean:
         return {"status": "error", "msg": "Name is required"}
     with db.cursor() as cur:
+        cur.execute("UPDATE dim_user SET attendance_excluded = false WHERE attendance_excluded AND lower(btrim(display_name)) = lower(%s)", (clean,))
         ex = _find_employee(cur, clean, active_only=False)
         if ex:
             if not ex["is_active"]:
@@ -1421,16 +1423,17 @@ def delete_employee(user, name):
     return {"status": "ok"}
 
 
-def purge_employee(user, name, force=False):
-    """Delete a REMOVED employee for good. An employee with attendance or advance history is only deleted when `force` says the history
-    may go too (the page asks first and shows the counts). Written to the audit log."""
+def purge_employee(user, name, force=False, even_active=False):
+    """Delete an employee for good: a REMOVED one, or with even_active (the list's own Delete button) one who still works here. An employee with attendance or advance history is only deleted when `force` says the history
+    may go too (the page asks first and shows the counts). Their portal login is not touched, but it no longer adds them back to this
+    list; adding the employee by name again does. Written to the audit log."""
     with db.cursor() as cur:
-        cur.execute("SELECT employee_key, employee_name, is_active FROM dim_att_employee WHERE lower(btrim(employee_name)) = lower(btrim(%s))",
+        cur.execute("SELECT employee_key, employee_name, is_active, user_key FROM dim_att_employee WHERE lower(btrim(employee_name)) = lower(btrim(%s))",
                     (str(name or ""),))
         emp = cur.fetchone()
         if not emp:
             return {"status": "error", "msg": "Employee not found"}
-        if emp["is_active"]:
+        if emp["is_active"] and not even_active:
             return {"status": "error", "msg": "Remove the employee first; only a removed employee can be deleted for good."}
         key = emp["employee_key"]
         cur.execute("SELECT count(*) AS n FROM fact_attendance WHERE employee_key = %s", (key,))
@@ -1445,6 +1448,8 @@ def purge_employee(user, name, force=False):
         files = [r["attachment_key"] for r in cur.fetchall()]
         cur.execute("DELETE FROM fact_attendance WHERE employee_key = %s", (key,))       # their punch checks go with it
         cur.execute("DELETE FROM fact_att_advance WHERE employee_key = %s", (key,))
+        cur.execute("UPDATE dim_user SET attendance_excluded = true WHERE user_key = %s OR lower(btrim(display_name)) = lower(btrim(%s))",
+                    (emp["user_key"], emp["employee_name"]))
         cur.execute("DELETE FROM dim_att_employee WHERE employee_key = %s", (key,))       # their face photos and work places go with it
         objects = []
         if files:
@@ -1831,7 +1836,7 @@ OWNER = {
     "setEmployeePlaces": lambda u, a: set_employee_places(u, a[1], a[2] if len(a) > 2 else []),
     "addEmployee": lambda u, a: add_employee(u, a[1], a[2] if len(a) > 2 else ""),
     "deleteEmployee": lambda u, a: delete_employee(u, a[1]),
-    "purgeEmployee": lambda u, a: purge_employee(u, a[1], len(a) > 2 and bool(a[2])),
+    "purgeEmployee": lambda u, a: purge_employee(u, a[1], len(a) > 2 and bool(a[2]), len(a) > 3 and bool(a[3])),
     "getHolidays": lambda u, a: get_holidays(u, a[1] if len(a) > 1 else None),
     "addHoliday": lambda u, a: add_holiday(u, a[1], a[2] if len(a) > 2 else ""),
     "deleteHoliday": lambda u, a: delete_holiday(u, a[1]),

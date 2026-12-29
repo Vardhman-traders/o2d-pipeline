@@ -26,7 +26,15 @@ Turn both on for the work window only, then remove them. With them off, none of 
 Export (normal, with photos) -> upload to the Vault -> validate there -> confirm the batch here -> preview -> wait 24 h -> delete. Repeat when you like.
 **Update the Vault site before the first export that follows a delete.** An older Vault refuses that batch (nothing breaks, but it will not open).
 
-## What leaves, and what stays
+## What is exported
+Only **completed** records, by the same conditions as the table below but without the 30 days: an order closed today is exported today. Whatever is
+still being worked on stays out with all that belongs to it (history, photos, payment entries) and goes in the first export after it is completed.
+The export preview shows how many records wait, and why. Name lists (customers, vendors, people) always go whole.
+- A record that was already sent and is open now (reopened, or sent before this rule existed) is **taken out of the Vault** by the next batch and
+  comes back once it is completed. It is never touched on this server.
+- Records that a delete already moved out are not affected: the Vault keeps every one of them.
+
+## What leaves this server, and what stays
 A record leaves only together with everything that belongs to it, only when nothing happened to it for more than 30 days, and only when the
 confirmed export holds it exactly as it is now, photos included:
 | Leaves | Only if |

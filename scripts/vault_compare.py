@@ -31,7 +31,7 @@ def main() -> int:
     new = sqlite3.connect(a.merged)
     meta = dict(new.execute("SELECT key, value FROM _vault_meta").fetchall())
     groups = json.loads(meta["groups"])
-    _, report = vault_export.build_snapshot(a.database_url, groups)
+    _, report = vault_export.build_snapshot(a.database_url, groups, completed_only=meta.get("scope") == "completed records only")
     print(f"groups: {groups}   exported copy is as of snapshot {meta.get('snapshot_at')}\n")
     print(f"{'table':28} {'rows here':>10} {'rows new':>10}  result")
     bad = 0

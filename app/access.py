@@ -42,8 +42,8 @@ PAGES: dict[str, tuple[str, str]] = {
     **{s["page"]: ("O2D Portal", s["page_label"]) for s in O2D_SCREENS},
     "o2d_missing_entry": ("O2D Portal", "O2D - Enter a missing bill number (click it)"),
     "o2d_reports": ("O2D Portal", "O2D - Reports (PDF downloads)"),
-    "o2d_manage": ("O2D Portal", "O2D - Manage orders (on top of the screens: edit ANY field of ANY order, including a closed one, from Dashboard > "
-                                 "All orders; cannot delete an order; the admin always can; View only = no)"),
+    "o2d_manage": ("O2D Portal", "O2D - Manage orders (on top of the screens: full rights over every order, also closed and archived ones, on Dashboard > "
+                                 "All orders: add, edit, cancel, delete, add / delete photos; the admin always can; View only = no)"),
     # ---- Payments (the role the old script gave a login - Cashier / Account - is now simply which pages a person holds)
     "pay_cashier": ("Payments", "Payments - Cashier (enter and edit own entries for today)"),
     "pay_account": ("Payments", "Payments - Account (see all entries, approve or reject, edit pending)"),
@@ -63,7 +63,7 @@ PAGES: dict[str, tuple[str, str]] = {
     "deleg_week": ("Delegation", "Delegation - My week (planned vs actual)"),
     "deleg_scoreboard": ("Delegation", "Delegation - Scoreboard"),
     "deleg_manage": ("Delegation", "Delegation - Manager (assign, review, follow up, all tasks)"),
-    "deleg_edit": ("Delegation", "Delegation - Edit tasks (change a task's wording, person or deadline; the admin always can; View only = no)"),
+    "deleg_edit": ("Delegation", "Delegation - Edit tasks (change a task's wording, person or deadline, or delete it; the admin always can; View only = no)"),
     # ---- Checklist (a part of the Delegation screen; each page below is one switch)
     "chk_mine": ("Checklist", "Checklist - My checklist (mark my items Done / Not Done)"),
     "chk_calendar": ("Checklist", "Checklist - Compliance calendar (my own items; a manager sees everyone's)"),
@@ -141,12 +141,13 @@ AREAS: list[dict] = [
     {"key": "o2d_reports", "group": "O2D", "label": "Reports (PDF downloads)", "help": "", "levels": [
         _lv("use", "Use", ["o2d_reports"], "Can download the daily and pending reports.")]},
     {"key": "o2d_manage", "group": "O2D", "label": "Manage orders", "help": "Power over orders beyond the screens above.", "levels": [
-        _lv("manage", "Manage", ["o2d_manage"], "Can edit ANY field of ANY order, including a closed one (this reopens it), from Dashboard > All orders. "
-                                               "Every change is logged. Cannot delete an order.")]},
+        _lv("manage", "Manage", ["o2d_manage"], "Full rights over every order, on Dashboard > All orders (the level opens that page): add, edit any field (closed and "
+                                               "archived ones too), cancel, delete for good, and add or delete the dispatch and receiving photos. "
+                                               "Every change is logged.")]},
     {"key": "pay_txn", "group": "Payments", "label": "Transactions", "help": "Payment entries (money in and out).", "levels": [
         _lv("cashier", "Cashier", ["pay_cashier"], "Enters entries; edits only their own entries of today."),
         _lv("accounts", "Accounts", ["pay_account"], "Sees all entries, approves or rejects, edits pending ones."),
-        _lv("manage", "Manage", ["pay_account", "pay_txn_manage"], "Everything Accounts can, plus edit any entry (approved or old) and delete an entry for good. Logged.")]},
+        _lv("manage", "Manage", ["pay_account", "pay_txn_manage"], "Everything Accounts can, plus edit any entry (approved or old), delete an entry for good and clear the order-changed warnings. Logged.")]},
     {"key": "pay_expense", "group": "Payments", "label": "Regular expenses", "help": "The petty-cash style expense book.", "levels": [
         _lv("use", "Use", ["pay_expense"], "Records expenses, sees the balance; cancels or edits only their own entries of today."),
         _lv("void", "Use + cancel anyone's", ["pay_expense", "pay_expense_void"], "Also cancels a wrong entry of any person or day (cannot add money to the account)."),
@@ -155,12 +156,12 @@ AREAS: list[dict] = [
         _lv("delete", "Manager + delete", ["pay_expense_manage", "pay_expense_delete"], "Also deletes an entry for good (logged).")]},
     {"key": "pay_challan", "group": "Payments", "label": "Upload challan", "help": "Challan photos and PDFs.", "levels": [
         _lv("use", "Use", ["pay_challan"], "Uploads challans and sees the list; edits only their own uploads."),
-        _lv("manage", "Manage", ["pay_challan", "pay_challan_manage"], "Also edits anyone's challan and deletes a challan. Logged.")]},
+        _lv("manage", "Manage", ["pay_challan", "pay_challan_manage"], "Also edits anyone's challan, replaces its photo / PDF and deletes a challan. Logged.")]},
     {"key": "delegation", "group": "Delegation", "label": "Delegation (tasks)", "help": "Tasks given to people and how they score.", "levels": [
         _lv("use", "My tasks, week, scoreboard", ["deleg_mine", "deleg_week", "deleg_scoreboard"], "Sees and does their own tasks."),
         _lv("manage", "Manager", ["deleg_mine", "deleg_week", "deleg_scoreboard", "deleg_manage"], "Also assigns, reviews and follows up everyone's tasks."),
-        _lv("edit", "Manager + edit tasks", ["deleg_mine", "deleg_week", "deleg_scoreboard", "deleg_manage", "deleg_edit"],
-            "Also changes a task's wording, person or deadline.")]},
+        _lv("edit", "Manager + edit and delete tasks", ["deleg_mine", "deleg_week", "deleg_scoreboard", "deleg_manage", "deleg_edit"],
+            "Also changes a task's wording, person or deadline, and deletes a task for good (logged).")]},
     {"key": "checklist", "group": "Checklist", "label": "Checklist", "help": "Recurring compliance and routine checklists.", "levels": [
         _lv("use", "My checklist", ["chk_mine", "chk_calendar"], "Marks their own items Done / Not Done."),
         _lv("edit", "My checklist + everyone's", ["chk_mine", "chk_calendar", "chk_edit"], "Also sees and marks other people's items, and re-opens them."),
@@ -226,12 +227,16 @@ def effective_access(user) -> dict[str, str]:
     # written - Setup > Access changes show on the very next request.
     out = {r["page_key"]: "edit" for r in
            db.read("SELECT page_key FROM page_access WHERE role = %s", (user["role"],), tables=("page_access",))}
+    blocked = set()
     for r in db.read("SELECT page_key, allowed, view_only FROM user_page_access WHERE user_key = %s", (user["user_key"],),
                      tables=("user_page_access",)):
         if not r["allowed"]:
             out.pop(r["page_key"], None)
+            blocked.add(r["page_key"])
         else:
             out[r["page_key"]] = "view" if r["view_only"] else "edit"
+    if out.get("o2d_manage") == "edit" and "dashboard_orders" not in blocked:
+        out["dashboard_orders"] = "edit"      # "Manage orders" is done on Dashboard > All orders, so it opens that page
     return {k: v for k, v in out.items() if k in PAGES}
 
 
@@ -573,7 +578,7 @@ def snapshot_all() -> dict:
     nothing was relaxed or tightened: the pages they hold (and as View only?), the order fields they may edit, whether they see all orders."""
     from . import config
     with db.cursor() as cur:
-        cur.execute("SELECT user_key, username, role FROM dim_user ORDER BY username")
+        cur.execute("SELECT user_key, username, role FROM dim_user WHERE deleted_at IS NULL ORDER BY username")
         people = cur.fetchall()
     out = {}
     for u in people:

@@ -2349,7 +2349,7 @@
       receivingField.style.display = 'block';
       paymentField.style.display = 'block';
       amountField.style.display = 'block';
-      setDatePickerValue('dispatch_dateOfReceiving', o.dateOfReceiving || isoToday_());
+      setDatePickerValue('dispatch_dateOfReceiving', o.dateOfReceiving || '');   // never today by itself: a date here means the material was received
       document.getElementById('dispatch_paymentStatus').value = o.paymentStatus || '';
       document.getElementById('dispatch_amountReceived').value = o.amountReceivedRaw || '';
       lockAmountFields_(document.getElementById('dispatch_paymentStatus'), document.getElementById('dispatch_amountReceived'), o);
@@ -2379,6 +2379,11 @@
       .resendDispatchAlert(CURRENT_TOKEN, slNo);
   }
 
+  // Choosing how it was paid means the material was received: the date starts as today, and can be changed.
+  document.getElementById('dispatch_paymentStatus').addEventListener('change', function () {
+    if (this.value && !document.getElementById('dispatch_dateOfReceiving_iso').value) setDatePickerValue('dispatch_dateOfReceiving', isoToday_());
+  });
+
   function dispatchCloseEdit() {
     document.getElementById('dispatch_editCard').style.display = 'none';
     document.getElementById('dispatch_statusMsg').textContent = '';
@@ -2399,11 +2404,13 @@
       deliveredByDetail: document.getElementById('dispatch_deliveredByDetail').value,
       photosFollow: photosChosen_('dispatchPhoto') || (CURRENT_ROLE === 'shop_dispatch' && photosChosen_('dispatchRecvPhoto')),
       viewAs: CURRENT_ROLE,
-      cartage: document.getElementById('dispatch_cartage').value,
-      dateOfReceiving: document.getElementById('dispatch_dateOfReceiving_iso').value,
-      paymentStatus: document.getElementById('dispatch_paymentStatus').value,
-      amountReceived: document.getElementById('dispatch_amountReceived').value
+      cartage: document.getElementById('dispatch_cartage').value
     };
+    if (CURRENT_ROLE === 'shop_dispatch') {   // Godown Dispatch has no receiving fields: its orders are received on Godown Receiving
+      form.dateOfReceiving = document.getElementById('dispatch_dateOfReceiving_iso').value;
+      form.paymentStatus = document.getElementById('dispatch_paymentStatus').value;
+      form.amountReceived = document.getElementById('dispatch_amountReceived').value;
+    }
     VT.run
       .withSuccessHandler(function(res) {
         saveBtn.disabled = false; saveBtn.textContent = 'Save';
@@ -2993,12 +3000,17 @@
       if (sec.inputs.deliveredByWhom) sec.inputs.deliveredByWhom.value = o.deliveredByWhom || '';
       if (sec.inputs.deliveredByDetail) sec.inputs.deliveredByDetail.value = o.deliveredByDetail || '';
       if (sec.inputs.cartage) sec.inputs.cartage.value = o.cartage || '';
-      if (sec.inputs.dateOfReceiving) sec.inputs.dateOfReceiving.value = o.dateOfReceiving || isoToday_();
+      if (sec.inputs.dateOfReceiving) sec.inputs.dateOfReceiving.value = o.dateOfReceiving || (shopDispatch ? '' : isoToday_());   // on the dispatch form a date means it was received
       if (sec.inputs.paymentStatus) sec.inputs.paymentStatus.value = o.paymentStatus || '';
       if (sec.inputs.amountReceived) sec.inputs.amountReceived.value = o.amountReceivedRaw || '';
       if (sec.inputs.paymentStatus && sec.inputs.amountReceived) {
         lockAmountFields_(sec.inputs.paymentStatus, sec.inputs.amountReceived, o);
         if (o.amountLocked) sec.inputs.paymentStatus.required = false;
+      }
+      if (shopDispatch) {
+        var fillDate = function () { if (sec.inputs.paymentStatus.value && !sec.inputs.dateOfReceiving.value) sec.inputs.dateOfReceiving.value = isoToday_(); };
+        sec.inputs.paymentStatus.onchange = fillDate;   // choosing how it was paid means it was received: today, unless another date is picked
+        sec.receivingFilled = fillDate;
       }
       if (sec.inputs.deliveredByDetail) {
         sec.inputs.deliveredByWhom.onchange = function () { toggleDetail(sec); };
@@ -3017,7 +3029,7 @@
       F.forEach(function (f) {
         var v = shared.inputs[f[0]].value;
         if (v === '') return;
-        sections.forEach(function (sec) { sec.inputs[f[0]].value = v; });
+        sections.forEach(function (sec) { if (f[0] === 'paymentStatus' && sec.inputs[f[0]].disabled) return; sec.inputs[f[0]].value = v; if (f[0] === 'paymentStatus' && sec.receivingFilled) sec.receivingFilled(); });
       });
       sections.forEach(toggleDetail);
     };

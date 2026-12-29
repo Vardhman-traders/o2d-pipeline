@@ -70,6 +70,7 @@ def since_cleanup_sql() -> str:
 
 
 _CLOSED = "(o.material_delivery_datetime IS NOT NULL AND o.date_of_receiving_key IS NOT NULL AND o.payment_status_key IS NOT NULL)"
+NOT_CANCELLED = "(NOT o.is_cancelled AND COALESCE(lower(btrim(st.type_name)), '') <> 'cancelled')"
 # Which orders a SCREEN lists. This is about the screen, never about who is looking: anyone who holds the page sees every order the
 # screen's rule picks, whoever logged it or touched it last. (A screen's lists are cut down further by the order rules in o2d_screens.)
 def screen_filter(screen: str) -> str:
@@ -104,9 +105,9 @@ def visibility(user, archived=None):
     There is no role-level filter: admin, and anyone who holds an order page (any O2D screen or Dashboard page) or whose role was switched
     on under Setup > View access, sees every order. Which orders a particular screen lists is that screen's rule (SCREEN_FILTERS).
 
-    archived: only meaningful for admin - None/False means "active only" (everyone
+    archived: only meaningful for admin and "O2D - Manage orders" - None/False means "active only" (everyone
     else's behavior, unconditionally); True means "archived only", for the admin
-    dashboard's Current/Archive toggle. No other role can ever see archived orders,
+    dashboard's Current/Archive toggle. Nobody else can ever see archived orders,
     regardless of this argument - operating screens never pass it.
     """
     if not _sees_orders(user):
@@ -114,7 +115,9 @@ def visibility(user, archived=None):
     sql = "TRUE"
     if is_test_user(user):
         sql = f"upper(o.dc_inv_no) LIKE '{TEST_DC_PREFIX}%%'"
-    if user["role"] == "admin" and archived:
+    from . import access  # late: access imports this module
+
+    if archived and access.can_use(user, "o2d_manage"):
         archived_clause = "o.archived_at IS NOT NULL"
     else:
         archived_clause = "o.archived_at IS NULL"
@@ -124,5 +127,6 @@ def visibility(user, archived=None):
 def _sees_orders(user) -> bool:
     if user["role"] == "admin" or config.can_view_all_orders(user["role"]):
         return True
-    from . import access   # late: access imports this module
+    from . import access  # late: access imports this module
+
     return bool(access.effective_pages(user) & set(access.ORDER_PAGES))

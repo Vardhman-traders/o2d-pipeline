@@ -82,7 +82,7 @@ def list_users(admin=Depends(ADMIN)):
             SELECT u.user_key, u.username, u.display_name, u.role,
                    (u.password_hash = %s) AS disabled, u.must_change_password,
                    (SELECT count(*) FROM fact_orders o WHERE o.created_by_user_key = u.user_key) AS orders_created
-            FROM dim_user u ORDER BY (u.password_hash = %s), u.role, u.username""",
+            FROM dim_user u WHERE u.deleted_at IS NULL ORDER BY (u.password_hash = %s), u.role, u.username""",
                     (auth.DISABLED_HASH, auth.DISABLED_HASH))
         return cur.fetchall()
 
@@ -103,7 +103,7 @@ def create_user(body: NewUser, admin=Depends(ADMIN)):
 
 
 def _get_user(cur, user_key):
-    cur.execute("SELECT user_key, username, role, display_name FROM dim_user WHERE user_key = %s FOR UPDATE", (user_key,))
+    cur.execute("SELECT user_key, username, role, display_name FROM dim_user WHERE user_key = %s AND deleted_at IS NULL FOR UPDATE", (user_key,))
     row = cur.fetchone()
     if not row:
         raise HTTPException(404, "User not found")
@@ -151,14 +151,41 @@ def disable_user(user_key: int, admin=Depends(ADMIN)):
     return {"ok": True}
 
 
+def _unfinished_work(cur, user_key: int) -> list[str]:
+    """What still waits for this person, in words with some examples. Empty: the member can be deleted."""
+    out = []
+    cur.execute("SELECT task_no || ' ' || left(description, 40) AS name, count(*) OVER () AS n FROM fact_task "
+                "WHERE staff_user_key = %s AND status = 'Pending' ORDER BY task_key LIMIT 3", (user_key,))
+    tasks = cur.fetchall()
+    # a one-time checklist that was marked is finished; so is one whose end date has passed
+    cur.execute("""SELECT c.title AS name, count(*) OVER () AS n FROM dim_checklist c LEFT JOIN dim_date e ON e.date_key = c.end_date_key
+                   WHERE c.assignee_user_key = %s AND c.is_active AND (e.full_date IS NULL OR e.full_date >= (now() AT TIME ZONE 'Asia/Kolkata')::date)
+                     AND (c.frequency <> 'Once' OR NOT EXISTS (SELECT 1 FROM fact_checklist_occurrence o WHERE o.checklist_key = c.checklist_key AND o.status <> 'Pending'))
+                   ORDER BY lower(c.title) LIMIT 3""", (user_key,))
+    for rows, what in ((tasks, "pending task(s) in Delegation"), (cur.fetchall(), "running checklist(s)")):
+        if rows:
+            n = rows[0]["n"]
+            out.append(f"{n} {what} ({', '.join(r['name'] for r in rows)}{', ...' if n > len(rows) else ''})")
+    return out
+
+
 @router.delete("/users/{user_key}")
 def delete_user(user_key: int, admin=Depends(ADMIN)):
     """Remove a member, e.g. someone who has left. Orders in their name are not blocked: they are reassigned to the
-    admin doing the delete, each with a note in the order's timeline. The audit log keeps the old username."""
+    admin doing the delete, each with a note in the order's timeline. The audit log keeps the old username.
+
+    Other records (payments, expenses, tasks, checklists, purchases, VT Decor, challans ...) keep the person's name. When there are any, the
+    account cannot leave the database, so it is hidden instead: signed out for good, in no list, no access left, its username free again.
+
+    Refused, with the reason, while work is still waiting for this person: nobody else would see it any more."""
     if user_key == admin["user_key"]:
         raise HTTPException(400, "You cannot delete your own account")
     with db.cursor() as cur:
         target = _get_user(cur, user_key)
+        waiting = _unfinished_work(cur, user_key)
+        if waiting:
+            raise HTTPException(409, f"{target['display_name'] or target['username']} cannot be deleted yet: " + " and ".join(waiting)
+                                + ". Give this to someone else, finish it or delete it, then delete the member. To stop their sign-in right now, use Disable.")
         cur.execute("SELECT order_key FROM fact_orders WHERE created_by_user_key = %s OR last_updated_by_user_key = %s",
                     (user_key, user_key))
         order_keys = [r["order_key"] for r in cur.fetchall()]
@@ -176,10 +203,23 @@ def delete_user(user_key: int, admin=Depends(ADMIN)):
                     (admin["user_key"], user_key))
         cur.execute("UPDATE import_batch SET created_by_user_key = %s WHERE created_by_user_key = %s",
                     (admin["user_key"], user_key))
-        cur.execute("DELETE FROM dim_user WHERE user_key = %s", (user_key,))
-        audit(cur, admin, "user.delete", target["username"], {"orders_reassigned_to_admin": len(order_keys)})
+        # their attendance employee is "Removed" with them (the attendance history stays); unlinked, so the name can be used again
+        cur.execute("UPDATE dim_att_employee SET is_active = false, user_key = NULL WHERE user_key = %s", (user_key,))
+        kept = False
+        try:
+            with db.cursor() as inner:      # a savepoint: refused when any other record still names them
+                inner.execute("DELETE FROM dim_user WHERE user_key = %s", (user_key,))
+        except pgerr.ForeignKeyViolation:
+            kept = True
+            for table in ("user_page_access", "access_request", "app_notification"):
+                cur.execute(f"DELETE FROM {table} WHERE user_key = %s", (user_key,))
+            cur.execute("UPDATE dim_user SET deleted_at = now(), password_hash = %s, username = left(username, 80) || ' (removed ' || user_key || ')' "
+                        "WHERE user_key = %s", (auth.DISABLED_HASH, user_key))
+        audit(cur, admin, "user.delete", target["username"], {"orders_reassigned_to_admin": len(order_keys), "name_kept_on_old_records": kept})
     note = (f"{len(order_keys)} order(s) that were in {who}'s name now belong to you ({admin['display_name']})."
             if order_keys else "They had no orders.")
+    if kept:
+        note += " Their name stays on the older entries they made (payments, tasks, checklists and so on)."
     return {"ok": True, "orders_reassigned": len(order_keys), "note": note}
 
 

@@ -70,6 +70,7 @@
     updateTaskStatus: function (taskId, notes, photo) { return ask('POST', '/delegation/tasks/' + encodeURIComponent(taskId) + '/complete', { notes: notes, photo: photo }); },
     managerReview: function (taskId, status, remark) { return ask('POST', '/delegation/tasks/' + encodeURIComponent(taskId) + '/review', { status: status, remark: remark }); },
     extendTaskDeadline: function (taskId, newDueDate, remark) { return ask('POST', '/delegation/tasks/' + encodeURIComponent(taskId) + '/extend', { newDueDate: newDueDate, remark: remark }); },
+    deleteTask: function (taskId) { return ask('DELETE', '/delegation/tasks/' + encodeURIComponent(taskId)); },
     editTask: function (taskId, staffId, desc, dueDate) { return ask('PUT', '/delegation/tasks/' + encodeURIComponent(taskId), { staffId: staffId, desc: desc, dueDate: dueDate }); },
     getNotifications: get('/notifications'),
     readNotification: function (id) { return ask('POST', '/notifications/' + id + '/read'); },
@@ -138,7 +139,7 @@
   fns.getEmployeeSalaryView = function (name, year, month) { return attPublic('getEmployeeSalaryView', [name, salaryPass[String(name).toLowerCase().trim()] || '', year, month]); };
   ['verifyOwnerPassword', 'getTodayAttendance', 'manualCheckout', 'getAllSalaries', 'setEmployeeSalary', 'getAllAdvances', 'addAdvancePayment',
    'deleteAdvance', 'getSalaryReport', 'getMonthlyReport', 'getAbsentStreak', 'getEmployeeStreak', 'getAllEmployees', 'addEmployee',
-   'deleteEmployee', 'getAllPINs', 'setEmployeePIN', 'getWorkPlaces', 'setEmployeePlaces', 'getMonthlyAll', 'getSalaryAll', 'correctAttendance',
+   'deleteEmployee', 'purgeEmployee', 'getAllPINs', 'setEmployeePIN', 'getWorkPlaces', 'setEmployeePlaces', 'getMonthlyAll', 'getSalaryAll', 'correctAttendance',
    'deleteAttendance', 'getHolidays', 'addHoliday', 'deleteHoliday', 'getPunchReviews', 'reviewPunch', 'getEmployeeFaces', 'addEmployeeFace',
    'deleteEmployeeFace'].forEach(function (n) {
     fns[n] = function () { return attOwner(n, Array.prototype.slice.call(arguments)); };

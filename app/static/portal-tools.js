@@ -11,12 +11,41 @@ const RANGE_FILTERS = [['min_amount', 'max_amount', 'Amount (Rs)'], ['min_cartag
 const ORDER_COLS = [['sl_no', 'Sl'], ['order_date', 'Order date'], ['dc_inv_no', 'DC/Inv'], ['stage', 'Stage'], ['channel', 'Via'],
   ['delivery_status', 'Delivery'], ['payment_status', 'Payment'], ['amount_received', 'Amount'], ['cartage', 'Cartage'], ['hours_to_deliver', 'Hours']];
 
-// Admin can edit or permanently delete any order here, active or archived - no need to go through
+// The admin, or a person given "Manage orders" with full (not View only) access.
+function canManageOrders() {
+  return S.user.role === 'admin' || ((S.user.pages || []).includes('o2d_manage') && !(S.user.view_only_pages || []).includes('o2d_manage'));
+}
+
+// They can add, edit or permanently delete any order here, active or archived - no need to go through
 // the O2D "view as" screens first. Edit reuses the same endpoint those screens' admin form uses.
 // "2026-10-25T11:00:00+00:00" -> "2026-10-25T11:00": the wall-clock time exactly as the dispatch screens store and show it (no zone shift),
 // so saving the form without touching the box leaves the delivery time as it was.
 function localInput(iso) {
   return iso ? String(iso).replace(' ', 'T').slice(0, 16) : '';
+}
+
+// The same order form as the shop's, for a manager who does not work on the Shop screen.
+function openOrderAdd(options, onSaved) {
+  const sel = (key) => [['', '-- select --'], ...(options[key] || []).map((v) => [v, v])];
+  const d = new Date(), today = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
+  formDialog({
+    title: 'Add order', submitLabel: 'Add order',
+    fields: [
+      { name: 'orderRcvdDate', label: 'Order date', type: 'date', value: today },
+      { name: 'orderVia', label: 'Order via', type: 'select', options: sel('channel'), value: '' },
+      { name: 'dcNo', label: 'DC / Inv No' },
+      { name: 'typeOfSubmission', label: 'Submission type', type: 'select', options: sel('submission_type'), value: '' },
+      { name: 'billSeries', label: 'Challan / Invoice tag (only for a type that can be either)', type: 'select',
+        options: [['', '-- none --'], ['challan', 'Challan'], ['invoice', 'Invoice']], value: '' },
+      { name: 'shippingLocation', label: 'Address' },
+      { name: 'detailedRemarks', label: 'Remarks' },
+    ],
+    onSubmit: async (v) => {
+      const r = await api('/o2d/orders', { method: 'POST', body: v });
+      if (!r.success) throw new Error(r.message);
+      onSaved({ kind: 'add', title: `Order ${v.dcNo} (Sl ${r.slNo}) was added`, lines: [`Order date: ${fmtDate(v.orderRcvdDate)}`] });
+    },
+  });
 }
 
 function openOrderEdit(row, options, onSaved) {
@@ -25,7 +54,7 @@ function openOrderEdit(row, options, onSaved) {
   const sel = (key) => [['', '-- no change --'], ...(options[key] || []).map((v) => [v, v])];
   formDialog({
     title: `Edit order ${row.dc_inv_no || row.sl_no}`, submitLabel: 'Save', after: photos,
-    extraButtons: S.user.role === 'admin' ? [{ text: 'Delete order', danger: true, onClick: (dlg) => deleteOrder(row, (n) => { dlg.close(); onSaved(n); }) }] : [],
+    extraButtons: [{ text: 'Delete order', danger: true, onClick: (dlg) => deleteOrder(row, (n) => { dlg.close(); onSaved(n); }) }],
     fields: [
       { name: 'orderRcvdDate', label: 'Order date', type: 'date', value: row.order_date },
       { name: 'dcNo', label: 'DC / Inv No', value: row.dc_inv_no || '' },
@@ -48,7 +77,8 @@ function openOrderEdit(row, options, onSaved) {
       { name: 'detailedRemarks', label: 'Remarks', value: row.detailed_remarks || '' },
     ],
     onSubmit: async (v) => {
-      await api(`/o2d/orders/${row.sl_no}/admin?archived=${row.archived ? 'true' : 'false'}`, { method: 'PUT', body: v });
+      const r = await api(`/o2d/orders/${row.sl_no}/admin?archived=${row.archived ? 'true' : 'false'}`, { method: 'PUT', body: v });
+      if (r && r.success === false) throw new Error(r.message);   // refused (e.g. a repeated number): keep the form open and say why
       onSaved(editSummary(row, v));
     },
   });
@@ -198,8 +228,9 @@ async function renderOrders(panel) {
     } else {
       if (inputs.date_from.value) f.date_from = inputs.date_from.value;
       if (inputs.date_to.value) f.date_to = inputs.date_to.value;
-      // Choosing the Closed stage in the Stage filter is asking to see them, so the "open" start view steps aside
-      f.view = view === 'open' && selections.stage.has('Closed') ? 'active' : view;
+      // Choosing the Closed or Cancelled stage in the Stage filter is asking to see them, so a card that hides them steps aside
+      const hides = { open: ['Closed', 'Cancelled'], active: ['Cancelled'], in_progress: ['Closed', 'Cancelled'] }[view] || [];
+      f.view = hides.some((s) => selections.stage.has(s)) ? '' : view;   // '' = everything that is not archived
     }
     for (const [key] of FILTER_GROUPS) { if (selections[key].size) f[key] = [...selections[key]]; }
     return f;
@@ -229,10 +260,9 @@ async function renderOrders(panel) {
       const head = h('tr', {}, ORDER_COLS.map(([k, l]) => h('th', { class: 'sortable' + (st.sort === k ? ' sorted' : ''), 'aria-sort': st.sort === k ? (st.dir === 'asc' ? 'ascending' : 'descending') : 'none' },
         h('button', { class: 'sort-btn', title: 'Sort by ' + l, 'data-sort': k,
           onclick: () => { st.dir = st.sort === k ? (st.dir === 'asc' ? 'desc' : 'asc') : (k === 'order_date' || k === 'sl_no' ? 'desc' : 'asc'); st.sort = k; st.offset = 0; load(); } },
-          l, h('span', { class: 'sort-arrow', 'aria-hidden': 'true', text: st.sort === k ? (st.dir === 'asc' ? ' ▲' : ' ▼') : ' ⇅' })))), h('th', { text: (S.user.role === 'admin' || (S.user.pages || []).includes('o2d_manage')) ? 'Actions' : '' }));
+          l, h('span', { class: 'sort-arrow', 'aria-hidden': 'true', text: st.sort === k ? (st.dir === 'asc' ? ' ▲' : ' ▼') : ' ⇅' })))), h('th', { text: canManageOrders() ? 'Actions' : '' }));
       const money = (v) => (v == null ? '' : fmtInt(v));
-      const admin = S.user.role === 'admin';
-      const canEditOrders = admin || (S.user.pages || []).includes('o2d_manage');   // "O2D - Manage orders": edit any order, even a closed one
+      const canEditOrders = canManageOrders();   // edit or delete any order, even a closed one
       const body = data.rows.map((r) => h('tr', { class: 'clickable-row', tabindex: '0', title: 'Open order details', onclick: () => openOrderDetail(r.sl_no),
         onkeydown: (e) => { if (e.key === 'Enter') openOrderDetail(r.sl_no); } },
         h('td', { text: r.sl_no }), h('td', { text: fmtDate(r.order_date) }), h('td', { text: r.dc_inv_no }),
@@ -243,7 +273,7 @@ async function renderOrders(panel) {
         h('td', { class: 'row', style: 'gap:4px' },
           h('button', { class: 'btn small', text: 'View', onclick: (e) => { e.stopPropagation(); openOrderDetail(r.sl_no); } }),
           canEditOrders ? h('button', { class: 'btn small', text: 'Edit', onclick: (e) => { e.stopPropagation(); openOrderEdit(r, options, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null,
-          admin ? h('button', { class: 'btn small danger', text: 'Delete', onclick: (e) => { e.stopPropagation(); deleteOrder(r, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null)));
+          canEditOrders ? h('button', { class: 'btn small danger', text: 'Delete', onclick: (e) => { e.stopPropagation(); deleteOrder(r, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null)));
       const last = Math.min(st.offset + st.limit, data.total);
       const prev = h('button', { class: 'btn small', text: '‹ Previous', disabled: st.offset === 0 || null, onclick: () => { st.offset = Math.max(0, st.offset - st.limit); load(); } });
       const next = h('button', { class: 'btn small', text: 'Next ›', disabled: last >= data.total || null, onclick: () => { st.offset += st.limit; load(); } });
@@ -284,8 +314,8 @@ async function renderOrders(panel) {
       h('span', { class: 'note', text: 'Searches all dates, including archived orders.' }))];
   // Counts for the current filters. Each card is also a filter: click one to narrow the whole page to it.
   const kpis = h('div', { class: 'kpi-strip', id: 'orderKpis' });
-  const KPI_CARDS = [['open', 'Open orders', 'shown by default - closed ones are hidden', 'k-active'], ['total', 'Total orders', 'all orders, archived included', ''],
-    ['active', 'Active', 'including closed ones', ''],
+  const KPI_CARDS = [['open', 'Open orders', 'shown by default - closed and cancelled are hidden', 'k-active'], ['total', 'Total orders', 'all orders, archived included', ''],
+    ['active', 'Active', 'not archived, cancelled left out', ''],
     ['archived', 'Archived', 'closed or cancelled, 7+ days old', 'k-archived'], ['in_progress', 'In progress', 'active, not yet closed', ''],
     ['closed', 'Closed', 'delivered, received, paid', ''], ['cancelled', 'Cancelled', '', '']];
   let kpiSeq = 0;
@@ -324,7 +354,9 @@ async function renderOrders(panel) {
     results);
   trackSticky(filtersBox, '--filters-h');
   loadKpis();
-  if (panel.isConnected) slot.replaceChildren(exportBtn);
+  const addBtn = canManageOrders() ? h('button', { class: 'btn', id: 'addOrderBtn', text: '+ Add order',
+    onclick: () => openOrderAdd(options, (n) => { showNotice(n); run(); loadKpis(); }) }) : null;
+  if (panel.isConnected) slot.replaceChildren(...[addBtn, exportBtn].filter(Boolean));
   run();
 }
 
@@ -489,8 +521,8 @@ function shrinkPhoto(file) {
   });
 }
 
-// The dispatch and receiving photos taken on the O2D screens, shown on the order's details. canAdd (the admin's Edit) also lets
-// photos be added; Delete photo is admin-only on the server.
+// The dispatch and receiving photos taken on the O2D screens, shown on the order's details. canAdd (All orders > Edit) also lets
+// photos be added; Delete photo needs the admin or "Manage orders" on the server.
 async function showOrderPhotos(slNo, body, canAdd) {
   let d;
   try { d = await api(`/o2d/orders/${slNo}/photos`); } catch { return; }

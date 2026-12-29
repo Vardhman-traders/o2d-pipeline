@@ -412,7 +412,7 @@ def update_transaction(txn_no: str, body: TxnIn, user=Depends(ANY)):
                 pass            # "Manage transactions": any entry, approved or old
             elif role == "Account" and row["status"] != "Pending" and not mine:
                 return {"success": False, "message": "This entry is Approved and belongs to another user. Only Admin can edit it."}
-            if role == "Cashier":
+            elif role == "Cashier":
                 if not mine:
                     return {"success": False, "message": "You can only edit your own entries."}
                 if row["full_date"] != today:
@@ -429,11 +429,6 @@ def update_transaction(txn_no: str, body: TxnIn, user=Depends(ANY)):
     return {"success": True, "txnId": txn_no, "isBackdated": c["date"] < today}
 
 
-def _admin_only(user) -> None:
-    if _user_gate(user) != "Admin":
-        raise HTTPException(403, "Only an admin can do this.")
-
-
 def _may_manage(user) -> bool:
     return access.can_use(user, "pay_txn_manage")
 
@@ -446,10 +441,10 @@ def _admin_or_manager(user) -> None:
 
 @router.get("/transactions/{txn_no}/order-change")
 def order_change(txn_no: str, user=Depends(ANY)):
-    """Admin: what happened to the O2D order behind a merged entry (the entry carries a warning when it changed after the merge): the money
+    """Admin / Manage transactions: what happened to the O2D order behind a merged entry (the entry carries a warning when it changed after the merge): the money
     that was merged against the order now, and every change made to the order since the merge."""
     from . import timeline
-    _admin_only(user)
+    _admin_or_manager(user)
     with db.cursor() as cur:
         cur.execute(SELECT + " WHERE t.txn_no = %s", (txn_no,))
         t = cur.fetchone()
@@ -487,8 +482,8 @@ def order_change(txn_no: str, user=Depends(ANY)):
 
 @router.post("/transactions/{txn_no}/clear-warning")
 def clear_warning(txn_no: str, user=Depends(ANY)):
-    """Admin: the change behind the warning has been looked at - remove the warning sign."""
-    _admin_only(user)
+    """Admin / Manage transactions: the change behind the warning has been looked at - remove the warning sign."""
+    _admin_or_manager(user)
     with db.cursor() as cur:
         cur.execute("UPDATE fact_payment_txn SET order_warning = NULL WHERE txn_no = %s RETURNING txn_key", (txn_no,))
         if not cur.fetchone():

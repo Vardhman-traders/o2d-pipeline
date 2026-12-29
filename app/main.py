@@ -402,7 +402,7 @@ def list_orders(
         where.append("(o.dc_inv_no ILIKE %s OR o.shipping_location ILIKE %s)")
         params += [f"%{q}%", f"%{q}%"]
     if not include_cancelled:
-        where.append("NOT o.is_cancelled")
+        where.append("NOT o.is_cancelled AND COALESCE(lower(btrim(st.type_name)), '') <> 'cancelled'")
     sql = ORDER_SELECT + " WHERE " + " AND ".join(where) + \
         " ORDER BY o.timestamp_created DESC, o.order_key DESC LIMIT %s OFFSET %s"
     with db.cursor() as cur:
@@ -494,7 +494,7 @@ def _shop_advance_change(before: dict, wanted: dict, user) -> tuple[dict, str]:
     if before.get("amount_locked_at"):
         if amount == before["amount_received"] and mode == before["payment_status_key"]:
             return {}, ""
-        if before.get("cashier_confirmed_at") and user["role"] != "admin":
+        if before.get("cashier_confirmed_at") and not access.can_use(user, "o2d_manage"):
             raise HTTPException(403, "The cashier has already confirmed this advance, so it can no longer be changed here. "
                                      "Ask the cashier to correct it (until it is merged into Payments) or an admin.")
         if not wanted:
@@ -569,12 +569,9 @@ def apply_order_update(cur, sl_no: int, body: OrderPatch, archived, user, allow_
     return before, after
 
 
-ADMIN_ONLY = auth.require_roles("admin")
-
-
 @app.delete("/orders/{sl_no}")
-def delete_order(sl_no: int, archived: bool | None = Query(default=None), admin=Depends(ADMIN_ONLY)):
-    """Permanently removes the order. Unlike cancelling (which keeps the row, just flagged), this
+def delete_order(sl_no: int, archived: bool | None = Query(default=None), admin=Depends(o2d_screens._admin_or_order_manager)):
+    """Permanently removes the order (the admin, or a person given "O2D - Manage orders"). Unlike cancelling (which keeps the row, just flagged), this
     cannot be undone - the row and its history are gone. A snapshot goes to admin_audit_log first,
     since that is the only record left of what existed."""
     vis_sql, vis_params = roles.visibility(admin, archived=archived)

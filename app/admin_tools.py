@@ -31,14 +31,15 @@ SORTS = {"sl_no": "v.sl_no", "order_date": "v.order_date", "dc_inv_no": "v.dc_in
          "amount_received": "v.amount_received", "cartage": "v.cartage", "hours_to_deliver": "v.hours_to_deliver"}
 # The KPI cards on the All orders page; clicking one sets this as the "view". No view means the default: active orders.
 VIEWS = {"total": None,
-         "active": "v.archived_at IS NULL",
+         "active": "(v.archived_at IS NULL AND v.stage <> 'Cancelled')",      # cancelled orders are never active: they have their own card
          "archived": "v.archived_at IS NOT NULL",
-         "in_progress": "(v.archived_at IS NULL AND NOT v.is_cancelled AND v.stage <> 'Closed')",
+         "in_progress": "(v.archived_at IS NULL AND v.stage NOT IN ('Closed', 'Cancelled'))",
          "closed": "v.stage = 'Closed'",
-         # the All orders page opens on this: everything still running, with the fully closed entries out of the way
-         # (they stay one click away on the Closed card, or by searching their number)
-         "open": "(v.archived_at IS NULL AND v.stage <> 'Closed')",
-         "cancelled": "v.is_cancelled"}
+         # the All orders page opens on this: everything still running, with the fully closed and the cancelled entries out
+         # of the way (they stay one click away on the Closed / Cancelled cards, or by searching their number)
+         "open": "(v.archived_at IS NULL AND v.stage NOT IN ('Closed', 'Cancelled'))",
+         # the stage, not the is_cancelled flag alone: an order whose submission type is Cancelled is cancelled too
+         "cancelled": "v.stage = 'Cancelled'"}
 FILTER_KEYS = ({"date_from", "date_to", "q", "sl_no", "cancelled", "include_archived", "view", "batch_id"}
                | set(MULTI) | set(NUMBERS))
 
@@ -126,9 +127,9 @@ def build_where(f: dict[str, Any]) -> tuple[str, list]:
             where.append(f"{col} {op} %s")
             params.append(f[key])
     if f.get("cancelled") == "exclude":
-        where.append("NOT v.is_cancelled")
+        where.append("v.stage <> 'Cancelled'")
     elif f.get("cancelled") == "only":
-        where.append("v.is_cancelled")
+        where.append("v.stage = 'Cancelled'")
     if "batch_id" in f:
         where.append("f.import_batch_id = %s")
         params.append(f["batch_id"])
@@ -197,12 +198,12 @@ def orders_summary(request: Request, viewer=Depends(access.require_page("dashboa
     with db.cursor() as cur:
         db.plan_cheaply(cur)
         cur.execute("SELECT count(*) AS total, "
-                    "count(*) FILTER (WHERE v.archived_at IS NULL) AS active, "
+                    f"count(*) FILTER (WHERE {VIEWS['active']}) AS active, "
                     f"count(*) FILTER (WHERE {VIEWS['open']}) AS open, "
                     "count(*) FILTER (WHERE v.archived_at IS NOT NULL) AS archived, "
                     f"count(*) FILTER (WHERE {VIEWS['in_progress']}) AS in_progress, "
                     "count(*) FILTER (WHERE v.stage = 'Closed') AS closed, "
-                    "count(*) FILTER (WHERE v.is_cancelled) AS cancelled "
+                    f"count(*) FILTER (WHERE {VIEWS['cancelled']}) AS cancelled "
                     f"{ORDERS_FROM} WHERE {where}", params)
         return cur.fetchone()
 
@@ -214,13 +215,14 @@ PHOTO_CHECK_LIMIT = 200
 def photo_check(date_from: date | None = None, date_to: date | None = None, viewer=Depends(access.require_page(*access.DASHBOARD_PAGES))):
     """Which orders need a second look at their photos (order dates date_from..date_to, the last 30 days when empty):
     dispatched with no dispatch photo, received with no receiving photo, and the same picture attached to different orders (a wrong photo)."""
-    from . import attachments
+    from . import attachments, o2d_reports
     today = mc.today_ist()
     date_to = date_to or today
     date_from = date_from or (date_to - timedelta(days=29))
     cols = "o.sl_no, o.dc_inv_no, d.full_date AS order_date, dp.full_name AS delivered_by, o.shipping_location"
     base = ("FROM fact_orders o JOIN dim_date d ON d.date_key = o.order_received_date_key LEFT JOIN dim_person dp ON dp.person_key = o.delivered_by_person_key "
-            "WHERE o.archived_at IS NULL AND NOT o.is_cancelled AND d.full_date BETWEEN %s AND %s")
+            "LEFT JOIN dim_submission_type st ON st.submission_type_key = o.submission_type_key "
+            f"WHERE o.archived_at IS NULL AND {o2d_reports._LIVE} AND d.full_date BETWEEN %s AND %s")
     with db.cursor() as cur:
         cur.execute(f"SELECT {cols}, o.material_delivery_datetime AS at {base} AND o.material_delivery_datetime IS NOT NULL "
                     "AND NOT EXISTS (SELECT 1 FROM order_attachments a WHERE a.order_key = o.order_key AND a.kind = 'dispatch') "

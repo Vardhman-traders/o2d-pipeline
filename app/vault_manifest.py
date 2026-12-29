@@ -51,7 +51,7 @@ def build() -> dict:
         kpi("Delivered", f"SELECT count(*) FROM {ORDERS} WHERE material_delivery_datetime IS NOT NULL AND stage <> 'Cancelled'"),  # nosec B608 - constant text composed from constants; never any outside input
         kpi("Closed", f"SELECT count(*) FROM {ORDERS} WHERE stage = 'Closed'"),  # nosec B608 - constant text composed from constants; never any outside input
         kpi("Amount received", f"SELECT COALESCE(SUM(CAST(amount_received AS REAL)), 0) FROM {ORDERS}", "money"),  # nosec B608 - constant text composed from constants; never any outside input
-        kpi("Cartage", f"SELECT COALESCE(SUM(CAST(cartage AS REAL)), 0) FROM {ORDERS}", "money"),  # nosec B608 - constant text composed from constants; never any outside input
+        kpi("Cartage", f"SELECT COALESCE(SUM(CAST(cartage AS REAL)), 0) FROM {ORDERS} WHERE stage <> 'Cancelled' AND date_of_receiving IS NOT NULL AND payment_status IS NOT NULL", "money"),  # nosec B608 - constant text composed from constants; never any outside input
         kpi("Average hours to deliver", f"SELECT AVG(CAST(hours_to_deliver AS REAL)) FROM {ORDERS} WHERE hours_to_deliver IS NOT NULL", "hours"),  # nosec B608 - constant text composed from constants; never any outside input
         kpi("Delivered within 24 hours", f"SELECT 100.0 * SUM(CASE WHEN CAST(hours_to_deliver AS REAL) <= 24 THEN 1 ELSE 0 END) / NULLIF(COUNT(hours_to_deliver), 0) FROM {ORDERS} WHERE hours_to_deliver IS NOT NULL", "pct"),  # nosec B608 - constant text composed from constants; never any outside input
     ]}

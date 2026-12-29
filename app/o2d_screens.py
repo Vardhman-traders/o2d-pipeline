@@ -33,9 +33,9 @@ ANY_VIEWER = access.require_page(*access.O2D_PAGES)   # anyone holding an O2D pa
 
 
 def _need_edit(user, *pages: str):
-    """Saving on a screen needs that screen's page with full (not "View only") access."""
+    """Saving on a screen needs that screen's page with full (not "View only") access; "Manage orders" may save on any of them."""
     acc = access.effective_access(user)
-    if any(acc.get(p) == "edit" for p in pages):
+    if acc.get("o2d_manage") == "edit" or any(acc.get(p) == "edit" for p in pages):
         return
     if any(p in acc for p in pages):
         raise HTTPException(403, "You have view-only access to this page, so you cannot save changes here.")
@@ -253,7 +253,7 @@ def _open_then_closed(user, where: str, open_order: str) -> list[dict]:
     and an old order that is just closed still shows (it is the most recently updated)."""
     from . import main
     vis_sql, vis_params = roles.visibility(user)
-    base = main.ORDER_SELECT + f" WHERE {vis_sql} AND {where} AND "
+    base = main.ORDER_SELECT + f" WHERE {vis_sql} AND {roles.NOT_CANCELLED} AND {where} AND "   # a cancelled order is on no working screen
     closed_rows = OPEN_ROWS if config.cleanup_enabled() else CLOSED_ROWS_NO_CLEANUP
     with db.cursor() as cur:
         db.plan_cheaply(cur)
@@ -294,13 +294,15 @@ def _has(v) -> bool:
 # 2. Godown sets a delivery status -> leaves Godown "Pending Orders"; Godown "Under Processing" until it is dispatched, and the status's
 #       "Goes to" setting (Setup > Dropdown values > Delivery status) decides the dispatch screen:
 #       Godown Dispatch  (e.g. Godown to Dispatch, Sent to the Company) -> its "Ready for dispatch"
-#       Shop Dispatch & Receiving (Dispatch for Shop - stored as Shop - and Cancelled) -> its "Ready for dispatch"
+#       Shop Dispatch & Receiving (Dispatch for Shop - stored as Shop) -> its "Ready for dispatch"
 #       Stays with the godown (e.g. Processing, Delivery for NextDay) -> no dispatch screen
 # 3. Dispatch is filled in         -> Godown Dispatch order: "Awaiting receiving" on Godown Dispatch and on Godown Receiving
 #                                     Shop Dispatch & Receiving order: the receiving details are filled on the same screen
 # 4. Receiving date + payment set  -> the order is fully closed: leaves every "Awaiting receiving"; shows in "Received"
 #       (Godown Receiving for godown-side orders, Shop Dispatch & Receiving for shop-side ones)
 # 5. At 11 PM IST every dashboard resets: closed orders vanish from the screens (the data stays), open ones stay.
+# Cancelled at any point          -> off every one of these screens at once. It is found under Cancelled on the Overview and on All orders,
+#       where an admin or an order manager can also bring it back by changing its status.
 # The rules below decide the lists from the order itself, so they hold for admin ("see everything") exactly as for each role.
 def _side(o: dict) -> str | None:
     """Where the order goes after the godown: 'shop' / 'godown' (a dispatch screen), 'stay' (stays with the godown) or None (no status yet)."""
@@ -328,7 +330,7 @@ def awaiting_godown(o: dict) -> bool:
 def under_processing(o: dict) -> bool:
     """The Godown dashboard's "Under Processing": the godown has set a status that keeps the order with the godown (route "stays": Processing,
     Delivery for NextDay ...) and it is not dispatched. A status that sends the order on - to Godown Dispatch (Godown to Dispatch, Sent to the
-    Company), to the shop (Dispatch for Shop, Cancelled) or a sales return (amount subtracted) - means it has left the godown's work, so it
+    Company), to the shop (Dispatch for Shop) or a sales return (amount subtracted) - means it has left the godown's work, so it
     is removed from this box (it shows on the screen it was sent to)."""
     return _side(o) == "stay" and o.get("amountEffect") != "subtract" and not _delivered(o)
 
@@ -409,7 +411,7 @@ def godown_screen(request: Request, user=Depends(access.require_page("o2d_godown
     def build():
         orders = _screen_orders(user, "godown")
         pending, completed = [o for o in orders if awaiting_godown(o)], [o for o in orders if under_processing(o)]
-        # sent on to a dispatch screen (or cancelled) but not dispatched yet: the godown can still put a wrong status right (it may be sent back)
+        # sent on to a dispatch screen but not dispatched yet: the godown can still put a wrong status right (it may be sent back)
         sent = [o for o in orders if _side(o) in ("shop", "godown") and not _delivered(o)]
         _with_photos(pending, completed, sent)
         return {"ok": True, "dropdowns": _dropdowns("godown"), "pending": pending, "completed": completed, "sent": sent, "dateWindow": dashboard_window()}
@@ -470,7 +472,7 @@ def admin_orders(date_from: date | None = None, date_to: date | None = None,
 STAGES = ("Awaiting godown", "Awaiting dispatch", "Awaiting receiving", "Closed", "Cancelled")
 UNDER_PROCESSING = "Under processing (godown)"   # not a stage: the Godown dashboard's Under Processing, selectable like one
 # same rule as under_processing() above, in SQL on v_orders_archive (alias v): a status that keeps the order with the godown, not yet dispatched
-UNDER_PROCESSING_SQL = ("(v.material_delivery_datetime IS NULL AND EXISTS (SELECT 1 FROM dim_delivery_status uds "
+UNDER_PROCESSING_SQL = ("(v.stage <> 'Cancelled' AND v.material_delivery_datetime IS NULL AND EXISTS (SELECT 1 FROM dim_delivery_status uds "
                         "WHERE uds.status_name = v.delivery_status AND uds.dispatch_route = 'none' AND uds.amount_effect IS NULL))")
 CARD_COLUMNS = ("order_key, sl_no, dc_inv_no, order_date, stage, created_by, amount_received, submission_type, channel, "
                 "shipping_location, detailed_remarks, delivery_status, payment_status, ready_by, colour_making_by, "
@@ -686,7 +688,7 @@ def missing_numbers_for(user, day: date) -> dict:
 @router.get("/missing-numbers")
 def missing_numbers(date_: date | None = Query(default=None, alias="date"), user=Depends(ANY_VIEWER)):
     """Today for everyone; any date for admin. Only covers orders this user is allowed to see."""
-    if date_ is not None and user["role"] != "admin":
+    if date_ is not None and not access.can_use(user, "o2d_manage"):
         raise HTTPException(403, "Only admin can pick a date")
     return missing_numbers_for(user, date_ or today_ist())
 
@@ -694,7 +696,7 @@ def missing_numbers(date_: date | None = Query(default=None, alias="date"), user
 # ------------------------------------------------------------------ missing bill numbers
 def _can_resolve(user) -> bool:
     """Who may mark a missing number as "no bill to punch": anyone with full access to the Shop screen."""
-    return access.effective_access(user).get("o2d_shop") == "edit"
+    return access.effective_access(user).get("o2d_shop") == "edit" or access.can_use(user, "o2d_manage")
 
 
 @router.get("/doc-gaps")
@@ -710,7 +712,7 @@ def _can_punch(user) -> bool:
     """May this person click a missing number and enter it? The shop always could; anyone else only when an
     admin has switched on the "o2d_missing_entry" page for their role or for them personally."""
     acc = access.effective_access(user)
-    return acc.get("o2d_shop") == "edit" or acc.get("o2d_missing_entry") == "edit"
+    return "edit" in (acc.get("o2d_shop"), acc.get("o2d_missing_entry"), acc.get("o2d_manage"))
 
 
 @router.get("/missing-entry/options")
@@ -790,7 +792,7 @@ def _advance_fields(form: Form) -> tuple[dict, str | None]:
 
 
 @router.post("/orders")
-def add_order(form: Form, user=Depends(access.require_page("o2d_shop"))):
+def add_order(form: Form, user=Depends(access.require_page("o2d_shop", "o2d_manage"))):
     from . import main
     _need_edit(user, "o2d_shop")
     missing = _missing_required(form)
@@ -807,7 +809,7 @@ def add_order(form: Form, user=Depends(access.require_page("o2d_shop"))):
             main._check_editable(payload, user)      # the advance itself is checked by _advance_fields, not by the role's field list
             row = main.insert_order(main.OrderIn(**payload, **advance), user, check_fields=False, shop_advance=True)
         else:
-            row = main.create_order(main.OrderIn(**payload), user=user)
+            row = main.insert_order(main.OrderIn(**payload), user)
     except HTTPException as e:
         return {"ok": True, "success": False, "message": str(e.detail)}
     return {"ok": True, "success": True, "slNo": row["sl_no"]}
@@ -883,7 +885,9 @@ def _dispatch_payload(form: Form, screen: str) -> tuple[dict, str | None]:
             return p, err
     if _has(form.cartage):
         p["cartage"] = float(form.cartage)
-    if form.paymentStatus is not None:  # payment inputs are only sent when this role is allowed them
+    # Only Shop Dispatch & Receiving takes receiving details. Godown Dispatch never does: its orders are received on Godown Receiving, so
+    # whatever a page sends along must not mark the order received (that would make its cartage due before anything was received).
+    if form.paymentStatus is not None and screen != "godown_dispatch":
         p.update(_receiving_fields(form, _lookup_rows("payment-statuses")))
     return p, None
 
@@ -1049,19 +1053,9 @@ def update_dispatch(sl_no: int, form: Form, user=Depends(ANY_VIEWER)):
             before = map_order(main.get_order(sl_no, archived=None, user=user))
         except HTTPException:
             before = None
-    p: dict = {}
-    if form.deliveryStatus:
-        p["delivery_status_key"] = _key_by_name(_lookup_rows("delivery-statuses"), form.deliveryStatus)
-    if form.materialDeliveryDateTime:
-        p["material_delivery_datetime"] = form.materialDeliveryDateTime
-    if form.deliveredByWhom:
-        err = _delivered_by(p, form, DISPATCH_SCOPES.get(screen))
-        if err:
-            return {"ok": True, "success": False, "message": err}
-    if _has(form.cartage):
-        p["cartage"] = float(form.cartage)
-    if form.paymentStatus is not None:  # payment inputs are only sent when this role is allowed them
-        p.update(_receiving_fields(form, _lookup_rows("payment-statuses")))
+    p, err = _dispatch_payload(form, screen)
+    if err:
+        return {"ok": True, "success": False, "message": err}
     result = _write(user, sl_no, p)
     if result["success"] and screen in ("godown_dispatch", "shop_dispatch") and _first_dispatch(before, result["order"]):
         _in_background(_tell_dispatch_groups, user, result["order"], screen)

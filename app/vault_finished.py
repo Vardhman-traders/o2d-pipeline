@@ -1,5 +1,7 @@
 # ruff: noqa: E501
-"""Which records are FINISHED and may leave this server after an export (used by the guarded delete, app/vault_delete.py).
+"""Which records are FINISHED and may leave this server after an export (used by the guarded delete, app/vault_delete.py),
+and which records are COMPLETED and may go into an export at all (app/vault_export.py): the same units and the same reasons to wait, without the
+age - see Completed.
 
 A record leaves only as part of its whole "unit", all of it or none of it:
   order      a Closed or Cancelled order + its history, photos, reminders, cashier push AND the Payments entries that push created
@@ -26,6 +28,8 @@ from . import modcommon as mc
 # A payment status or payment mode whose name says the money is still open (a diary entry is credit). Such a record never leaves, however old.
 OPEN_PAYMENT = r"pending|unpaid|not paid|part|partial|credit|due|balance|udhar|udhaar|baaki|baki|hold|awaiting|diary"
 NEVER = {"fact_extra_work", "doc_gap_void", "decor_fixed_expense"}
+TOO_RECENT, NEWEST, SHARED = "too recent", "the newest one (the next number follows it)", "shares a payment entry with another record"
+ONLY_WAITING = {TOO_RECENT, NEWEST, SHARED}      # completed all the same: may be exported, just not deleted here yet
 MIN_KEEP_DAYS = 30       # the screens show this month and the last 30 days, so nothing younger may ever leave
 
 
@@ -55,12 +59,15 @@ class Unit:
     key: int
     rows: set = field(default_factory=set)        # {(table, row key)}
     why_not: str | None = None                    # the first reason it has to stay
+    open: str | None = None                       # the first reason that means it is still being worked on (not just recent)
 
     def add(self, table: str, key) -> None:
         self.rows.add((table, rk(key)))
 
     def stay(self, reason: str) -> None:
         self.why_not = self.why_not or reason
+        if reason not in ONLY_WAITING:
+            self.open = self.open or reason
 
 
 def _ist(column: str) -> str:
@@ -95,9 +102,9 @@ def _orders(cur, day: date) -> dict:
         elif r["cashier_open"]:
             u.stay("waiting for the cashier")
         elif r["last_day"] is None or r["last_day"] >= day:
-            u.stay("too recent")
+            u.stay(TOO_RECENT)
         elif r["sl_no"] == newest:
-            u.stay("the newest one (the next number follows it)")
+            u.stay(NEWEST)
     for table, pk in (("order_event", "event_key"), ("order_attachments", "attachment_key"), ("order_doc_read", "attachment_key"), ("order_reminder", "reminder_key")):
         for r in _all(cur, f"SELECT order_key, {pk} AS k FROM {table}"):   # nosec B608 - constant names
             units[r["order_key"]].add(table, r["k"])
@@ -128,7 +135,7 @@ def _clients(cur, day: date) -> dict:
         elif r["open_amount"] > 0:
             u.stay("the client still has a balance to pay")
         elif r["last_day"] >= day:
-            u.stay("too recent")
+            u.stay(TOO_RECENT)
     for table, pk in (("fact_decor_payment", "payment_key"), ("fact_decor_expense", "expense_key"), ("fact_decor_item", "item_key"),
                       ("fact_decor_photo", "photo_key"), ("fact_decor_revision", "revision_key"), ("fact_decor_quotation", "quotation_key")):
         for r in _all(cur, f"SELECT client_key, {pk} AS k FROM {table} WHERE client_key IS NOT NULL"):   # nosec B608 - constant names
@@ -152,7 +159,7 @@ def _simple(cur, day: date) -> list:
             if bad:
                 u.stay(reason.replace("_", " "))
         if r["last_day"] is None or r["last_day"] >= day:
-            u.stay("too recent")
+            u.stay(TOO_RECENT)
         out.append(u)
         return u
 
@@ -170,7 +177,7 @@ def _simple(cur, day: date) -> list:
         for f in files.get(r["k"], []):
             u.add("file_attachment", f["attachment_key"])
             if f["uploaded_at"].astimezone(mc.IST).date() >= day:
-                u.stay("too recent")
+                u.stay(TOO_RECENT)
     for r in _all(cur, f"""SELECT c.challan_key AS k, c.attachment_key, GREATEST(d.full_date, {_ist('c.uploaded_at')}, {_ist('f.uploaded_at')}) AS last_day
                            FROM fact_challan_upload c JOIN dim_date d ON d.date_key = c.challan_date_key
                            JOIN file_attachment f ON f.attachment_key = c.attachment_key"""):   # nosec B608 - constant text only
@@ -201,9 +208,9 @@ def _payments(cur, day: date, orders: dict, clients: dict) -> list:
         elif r["warned"]:
             u.stay("the payment entry has a warning to review")
         elif r["last_day"] >= day:
-            u.stay("too recent")
+            u.stay(TOO_RECENT)
         elif r["txn_key"] == newest:
-            u.stay("the newest one (the next number follows it)")
+            u.stay(NEWEST)
     alone = []
     parent_of_pay = {key_of(k): u for u in clients.values() for t, k in u.rows if t == "fact_decor_payment"}
     parent_of_exp = {key_of(k): u for u in clients.values() for t, k in u.rows if t == "fact_decor_expense"}
@@ -217,13 +224,13 @@ def _payments(cur, day: date, orders: dict, clients: dict) -> list:
         if r["status"] != "merged" or r["edited_after_merge"]:
             u.stay("not merged into Payments yet")
         elif r["last_day"] >= day:
-            u.stay("too recent")
+            u.stay(TOO_RECENT)
         for k in (r["cash_txn_key"], r["bank_txn_key"]):
             if k is None or k not in txns:
                 continue
             if k in owner and owner[k] is not u:         # one entry behind two units: nobody can take it
-                owner[k].stay("shares a payment entry with another record")
-                u.stay("shares a payment entry with another record")
+                owner[k].stay(SHARED)
+                u.stay(SHARED)
             owner[k] = u
             u.rows |= txns[k].rows
             if txns[k].why_not:
@@ -240,8 +247,34 @@ def units(cur, day: date | None = None) -> list:
     newest = _all(cur, "SELECT quotation_key AS k FROM fact_decor_quotation WHERE performa_no ~ '^VT-\\d+$' ORDER BY substring(performa_no from '^VT-(\\d+)$')::int DESC LIMIT 1")
     for u in out:
         if newest and ("fact_decor_quotation", rk(newest[0]["k"])) in u.rows:
-            u.stay("the newest one (the next number follows it)")
+            u.stay(NEWEST)
     return out
+
+
+class Completed:
+    """Which rows an export may carry: all but those of a record that is still being worked on. Such an order, payment, client ... stays out
+    with everything that belongs to it (history, photos, payment entries) and follows in the first export after it is completed.
+    Rows that belong to no record (names and lists, an expense without a client, voided bill numbers) have nothing to wait for."""
+
+    def __init__(self, cur):
+        every = units(cur)
+        while True:                                      # a payment entry behind two records waits until both are completed
+            self.held = {row for u in every if u.open for row in u.rows}
+            late = [u for u in every if not u.open and u.rows & self.held]
+            if not late:
+                break
+            for u in late:
+                u.stay("belongs together with a record that is not completed yet")
+        self.tally: dict = {}                            # {kind: {"completed" or the reason: how many}}
+        for u in every:
+            self.tally.setdefault(u.kind, Counter())[u.open or "completed"] += 1
+        # a client whose old records already left this server stays known at the other side, also when work starts again
+        cur.execute("SELECT client_key AS k FROM vault_moved_decor UNION SELECT row_key::int FROM vault_moved_ref WHERE table_name = 'dim_decor_client'")
+        moved = {r["k"] for r in cur.fetchall()}
+        self.held |= {("dim_decor_client", rk(u.key)) for u in every if u.kind == "client" and u.open and u.key not in moved}
+
+    def may_go(self, table: str, row_key: str) -> bool:
+        return (table, row_key) not in self.held
 
 
 def choose(all_units: list, now: dict, exported: dict, bad_files: set, allowed: set | None = None) -> tuple[dict, dict]:

@@ -581,6 +581,7 @@
         <input type="date" id="editTaskDue" class="w-full px-3 py-2 bg-slate-50 border rounded-xl text-sm vt-ring">
       </div>
       <button onclick="submitEditTask()" class="w-full py-2.5 vt-btn font-semibold rounded-xl">Save Changes</button>
+      <button id="deleteTaskBtn" onclick="deleteTask()" class="w-full py-2 border border-rose-300 text-rose-600 text-sm font-semibold rounded-xl hover:bg-rose-50"><i class="fa-solid fa-trash mr-1"></i>Delete task</button>
       <p id="editTaskMsg" class="text-xs text-center font-medium min-h-[16px]"></p>
     </div>
   </div>
@@ -1798,6 +1799,16 @@
         if (ok) { showToast(r); closeEditTask(); loadDashboard(); }
       }).withFailureHandler(function (e) { msg.textContent = e.message; msg.className = 'text-xs text-center font-medium min-h-[16px] text-rose-500'; })
         .editTask(document.getElementById('editTaskId').value, document.getElementById('editTaskStaff').value, desc, due);
+    }
+
+    function deleteTask() {
+      var id = document.getElementById('editTaskId').value, msg = document.getElementById('editTaskMsg');
+      if (!confirm('Delete task ' + id + ' for good?\nIts photo and points go with it. This cannot be undone.')) return;
+      VT.run.withSuccessHandler(function (r) {
+        if (r === 'Task deleted.') { showToast(r); closeEditTask(); loadDashboard(); return; }
+        msg.textContent = r; msg.className = 'text-xs text-center font-medium min-h-[16px] text-rose-500';
+      }).withFailureHandler(function (e) { msg.textContent = e.message; msg.className = 'text-xs text-center font-medium min-h-[16px] text-rose-500'; })
+        .deleteTask(id);
     }
 
     // ====================== NOTIFICATIONS (the bell) ======================

@@ -296,6 +296,23 @@ def edit_task(task_no: str, body: EditIn, user=Depends(ANY)):
     return "Task updated" + (f" and given to {person['display_name']}." if reassigned else ".")
 
 
+@router.delete("/tasks/{task_no}")
+def delete_task(task_no: str, user=Depends(ANY)):
+    """Remove a task for good (its photos go with it, and its points leave the scoreboard) - the admin, or anyone given
+    "Delegation - Edit tasks". What it was stays in the audit log."""
+    _need_editor(user)
+    with db.cursor() as cur:
+        cur.execute(TASK_SELECT + " WHERE t.task_no = %s FOR UPDATE OF t", (task_no,))
+        r = cur.fetchone()
+        if not r:
+            return "Task Not Found"
+        cur.execute("DELETE FROM file_attachment WHERE module = 'delegation' AND record_key = %s AND kind = 'proof'", (r["task_key"],))
+        cur.execute("DELETE FROM fact_task WHERE task_key = %s", (r["task_key"],))
+        audit(cur, user, "delegation.delete", task_no, {"description": r["description"], "staff": r["staff_id"], "status": r["status"],
+                                                        "due": r["due_date"].isoformat()})
+    return "Task deleted."
+
+
 class ReviewIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
     status: str = ""

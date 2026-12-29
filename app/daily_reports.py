@@ -55,7 +55,7 @@ _SYSTEM_USER = {"role": "admin", "username": "automatic daily report", "display_
 
 _COLS = [("Order date", "order_received_date", 22, "L"), ("DC / Inv No", "dc_inv_no", 24, "L"), ("Address", "shipping_location", 68, "L"),
          ("Delivered at", "material_delivery_datetime", 32, "L"), ("Delivered by", "delivered_by_full", 50, "L"),
-         ("Cartage (Rs)", "cartage", 26, "R"), ("Receiving / payment", "payment_status", 40, "L")]
+         ("Cartage due (Rs)", "cartage", 26, "R"), ("Receiving / payment", "payment_status", 40, "L")]
 
 
 def _delivered_that_day(day: date) -> str:
@@ -66,17 +66,24 @@ def people_for(day: date) -> list[str]:
     """Delivery people (offered on the Godown Dispatch screen) who delivered at least one order on `day`."""
     with db.cursor() as cur:
         cur.execute("SELECT DISTINCT dp.full_name, dp.sort_order FROM fact_orders o JOIN dim_person dp ON dp.person_key = o.delivered_by_person_key "
-                    f"WHERE {_delivered_that_day(day)} AND NOT o.is_cancelled AND o.archived_at IS NULL "
+                    "LEFT JOIN dim_submission_type st ON st.submission_type_key = o.submission_type_key "
+                    f"WHERE {_delivered_that_day(day)} AND {o2d_reports._LIVE} AND o.archived_at IS NULL "
                     "AND dp.dispatch_scope IN ('both', 'godown') ORDER BY dp.sort_order, dp.full_name", (day,))
         return [r["full_name"] for r in cur.fetchall()]
 
 
 def rows_for(person: str, day: date) -> list[dict]:
+    """The person's deliveries of the day. Cartage falls due only once the order is received (date of receiving and payment status entered),
+    so it is left blank - and out of every total - until then."""
     from . import main
     with db.cursor() as cur:
-        cur.execute(main.ORDER_SELECT + f" WHERE dp.full_name = %s AND {_delivered_that_day(day)} AND NOT o.is_cancelled "
+        cur.execute(main.ORDER_SELECT + f" WHERE dp.full_name = %s AND {_delivered_that_day(day)} AND {o2d_reports._LIVE} "
                     f"AND o.archived_at IS NULL ORDER BY {o2d_reports._BY_DOC_NO}", (person, day))
-        return [o2d_reports._prepare(r) for r in cur.fetchall()]
+        rows = [o2d_reports._prepare(r) for r in cur.fetchall()]
+    for r in rows:
+        if r.get("date_of_receiving") is None or r.get("payment_status_key") is None:
+            r["cartage"] = None
+    return rows
 
 
 def build_pdf(person: str, day: date, rows: list[dict], generated_at: datetime) -> bytes:
