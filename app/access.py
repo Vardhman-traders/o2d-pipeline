@@ -42,8 +42,10 @@ PAGES: dict[str, tuple[str, str]] = {
     **{s["page"]: ("O2D Portal", s["page_label"]) for s in O2D_SCREENS},
     "o2d_missing_entry": ("O2D Portal", "O2D - Enter a missing bill number (click it)"),
     "o2d_reports": ("O2D Portal", "O2D - Reports (PDF downloads)"),
-    "o2d_manage": ("O2D Portal", "O2D - Manage orders (on top of the screens: full rights over every order, also closed and archived ones, on Dashboard > "
-                                 "All orders: add, edit, cancel, delete, add / delete photos; the admin always can; View only = no)"),
+    "o2d_manage": ("O2D Portal", "O2D - Manage orders (on top of the screens: every order, also closed and archived ones, on Dashboard > "
+                                 "All orders: add, edit, cancel, add photos; deleting is a page of its own; the admin always can; View only = no)"),
+    "o2d_delete": ("O2D Portal", "O2D - Delete orders (on top of Manage orders, does nothing without it: delete an order or its photos for good; logged; "
+                                 "the admin always can; View only = no)"),
     # ---- Payments (the role the old script gave a login - Cashier / Account - is now simply which pages a person holds)
     "pay_cashier": ("Payments", "Payments - Cashier (enter and edit own entries for today)"),
     "pay_account": ("Payments", "Payments - Account (see all entries, approve or reject, edit pending)"),
@@ -141,9 +143,9 @@ AREAS: list[dict] = [
     {"key": "o2d_reports", "group": "O2D", "label": "Reports (PDF downloads)", "help": "", "levels": [
         _lv("use", "Use", ["o2d_reports"], "Can download the daily and pending reports.")]},
     {"key": "o2d_manage", "group": "O2D", "label": "Manage orders", "help": "Power over orders beyond the screens above.", "levels": [
-        _lv("manage", "Manage", ["o2d_manage"], "Full rights over every order, on Dashboard > All orders (the level opens that page): add, edit any field (closed and "
-                                               "archived ones too), cancel, delete for good, and add or delete the dispatch and receiving photos. "
-                                               "Every change is logged.")]},
+        _lv("manage", "Manage", ["o2d_manage"], "Every order, on Dashboard > All orders (the level opens that page): add, edit any field (closed and "
+                                               "archived ones too), cancel, and add dispatch and receiving photos. Cannot delete. Every change is logged."),
+        _lv("delete", "Manage + delete", ["o2d_manage", "o2d_delete"], "Also deletes an order, or its photos, for good (logged).")]},
     {"key": "pay_txn", "group": "Payments", "label": "Transactions", "help": "Payment entries (money in and out).", "levels": [
         _lv("cashier", "Cashier", ["pay_cashier"], "Enters entries; edits only their own entries of today."),
         _lv("accounts", "Accounts", ["pay_account"], "Sees all entries, approves or rejects, edits pending ones."),
@@ -213,6 +215,11 @@ def detect_level(area: dict, held: dict[str, str]) -> dict:
 def can_use(user, page_key: str) -> bool:
     """The admin always; else holding the page with full (not View only) access - for the add-on "Manage" switches."""
     return user["role"] == "admin" or effective_access(user).get(page_key) == "edit"
+
+
+def can_delete_orders(user) -> bool:
+    """Delete an order or its photos for good: the admin, or "Manage orders" at the level "Manage + delete"."""
+    return can_use(user, "o2d_manage") and can_use(user, "o2d_delete")
 
 
 def page_list() -> list[dict]:

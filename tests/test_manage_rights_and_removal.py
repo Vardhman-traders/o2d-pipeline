@@ -160,7 +160,7 @@ def test_manage_orders_alone_can_do_everything_to_any_order(client, db_conn, see
     ensure_date(db_conn, today)
     boss, boss_name = user(client, db_conn, "staff")
     looker, look_name = user(client, db_conn, "staff")
-    grant(db_conn, boss_name, "o2d_manage")                    # nothing else: the level opens All orders by itself
+    grant(db_conn, boss_name, "o2d_manage", "o2d_delete")      # Manage + delete, nothing else: the level opens All orders by itself
     grant(db_conn, look_name, "dashboard_orders")
     grant(db_conn, look_name, "o2d_manage", view_only=True)
     assert client.get("/admin/orders/search", headers=boss).status_code == 200
@@ -190,6 +190,51 @@ def test_manage_orders_alone_can_do_everything_to_any_order(client, db_conn, see
     assert client.delete(f"/orders/{sl}?archived=true", headers=boss).status_code == 200                    # delete
     assert _one(db_conn, "SELECT count(*) FROM fact_orders WHERE sl_no = %s", sl)[0] == 0
     assert _one(db_conn, "SELECT admin_username FROM admin_audit_log WHERE action = 'order.delete' AND target = %s", str(sl))[0] == boss_name
+
+
+def test_manage_orders_without_delete_edits_and_cancels_but_deletes_nothing(client, db_conn, seed, store):
+    today = o2d_screens.today_ist()
+    ensure_date(db_conn, today)
+    admin = login(client, db_conn, "admin")
+    who, name = user(client, db_conn, "staff")
+    level = lambda lv: client.put(f"/admin/access/areas/users/{_key(db_conn, name)}", headers=admin, json={"area": "o2d_manage", "level": lv})  # noqa: E731
+    assert level("manage").json()["effective"]["level"] == "manage"
+    pages = client.get("/auth/me", headers=who).json()["pages"]
+    assert "dashboard_orders" in pages and "o2d_delete" not in pages
+    sl = add(client, who, today, _dc())["slNo"]
+    photo = client.post(f"/o2d/orders/{sl}/photos?kind=dispatch", headers={**who, "Content-Type": "image/jpeg"}, content=b"\xff\xd8\xffx").json()["id"]
+    assert client.put(f"/o2d/orders/{sl}/admin", headers=who, json={"detailedRemarks": "edited"}).json()["success"]
+    assert client.put(f"/o2d/orders/{sl}/admin", headers=who, json={"deliveryStatus": "Cancelled"}).json()["success"]
+    refused = client.delete(f"/orders/{sl}", headers=who)
+    assert refused.status_code == 403 and "Manage + delete" in refused.json()["detail"]
+    assert client.delete(f"/o2d/orders/{sl}/photos/{photo}", headers=who).status_code == 403
+    # the delete page on its own does nothing
+    alone, alone_name = user(client, db_conn, "staff")
+    grant(db_conn, alone_name, "dashboard_orders", "o2d_delete")
+    assert client.delete(f"/orders/{sl}", headers=alone).status_code == 403
+    # one level up: both work; and back down again
+    assert level("delete").json()["effective"]["level"] == "delete"
+    assert client.delete(f"/o2d/orders/{sl}/photos/{photo}", headers=who).status_code == 200
+    assert client.delete(f"/orders/{sl}", headers=who).status_code == 200
+    assert level("manage").json()["effective"]["pages"] == ["o2d_manage"]
+
+
+def test_whoever_managed_orders_before_the_split_keeps_deleting(client, db_conn, seed):
+    from tests.conftest import ROOT
+    keeps, looks, blocked, none = (user(client, db_conn, "staff")[1] for _ in range(4))
+    grant(db_conn, keeps, "o2d_manage")
+    grant(db_conn, looks, "o2d_manage", view_only=True)
+    with db_conn.cursor() as cur:
+        cur.execute("INSERT INTO user_page_access (user_key, page_key, allowed) VALUES (%s, 'o2d_manage', false)", (_key(db_conn, blocked),))
+        cur.execute("INSERT INTO page_access (page_key, role) VALUES ('o2d_manage', 'runner')")
+        cur.execute((ROOT / "migrations/066_manage_orders_delete_level.sql").read_text(encoding="utf-8"))
+        cur.execute("SELECT u.username, x.allowed, x.view_only FROM user_page_access x JOIN dim_user u USING (user_key) "
+                    "WHERE x.page_key = 'o2d_delete' AND u.username = ANY(%s)", ([keeps, looks, blocked, none],))
+        got = {r[0]: r[1:] for r in cur.fetchall()}
+        cur.execute("SELECT count(*) FROM page_access WHERE page_key = 'o2d_delete' AND role = 'runner'")
+        by_role = cur.fetchone()[0]
+    db_conn.rollback()
+    assert got == {keeps: (True, False), looks: (True, True), blocked: (False, False)} and by_role == 1
 
 
 def test_manage_transactions_and_challans_have_full_rights(client, db_conn, days, seed, store):

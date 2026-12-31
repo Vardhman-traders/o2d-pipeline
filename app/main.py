@@ -570,8 +570,8 @@ def apply_order_update(cur, sl_no: int, body: OrderPatch, archived, user, allow_
 
 
 @app.delete("/orders/{sl_no}")
-def delete_order(sl_no: int, archived: bool | None = Query(default=None), admin=Depends(o2d_screens._admin_or_order_manager)):
-    """Permanently removes the order (the admin, or a person given "O2D - Manage orders"). Unlike cancelling (which keeps the row, just flagged), this
+def delete_order(sl_no: int, archived: bool | None = Query(default=None), admin=Depends(o2d_screens._may_delete_orders)):
+    """Permanently removes the order (the admin, or a person given "Manage orders" at the level "Manage + delete"). Unlike cancelling (which keeps the row, just flagged), this
     cannot be undone - the row and its history are gone. A snapshot goes to admin_audit_log first,
     since that is the only record left of what existed."""
     vis_sql, vis_params = roles.visibility(admin, archived=archived)

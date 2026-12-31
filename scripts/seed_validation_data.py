@@ -117,7 +117,7 @@ def seed_users(cur):
         )
     # for trying the Access page and the "Manage" switches: val_ea (EA) is given Manage in several areas, val_accounts / val_staff only the plain levels
     grants = {
-        "val_ea": ["dashboard_overview", "dashboard_orders", "o2d_manage", "pay_account", "pay_txn_manage", "pay_expense_manage", "pay_expense_delete",
+        "val_ea": ["dashboard_overview", "dashboard_orders", "o2d_manage", "o2d_delete", "pay_account", "pay_txn_manage", "pay_expense_manage", "pay_expense_delete",
                    "pay_challan", "pay_challan_manage", "chk_mine", "chk_calendar", "chk_manage", "chk_delete"],
         "val_accounts": ["pay_account", "pay_expense", "pay_challan"],
         "val_staff": ["chk_mine", "chk_calendar", "pay_expense"],
