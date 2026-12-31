@@ -385,6 +385,8 @@ entries:
       - tests/test_manage_rights_and_removal.py::test_a_member_without_records_leaves_the_database
       - tests/test_manage_rights_and_removal.py::test_a_removed_and_deleted_attendance_employee_does_not_come_back
       - tests/test_manage_rights_and_removal.py::test_manage_orders_alone_can_do_everything_to_any_order
+      - tests/test_manage_rights_and_removal.py::test_manage_orders_without_delete_edits_and_cancels_but_deletes_nothing
+      - tests/test_manage_rights_and_removal.py::test_whoever_managed_orders_before_the_split_keeps_deleting
       - tests/test_manage_rights_and_removal.py::test_manage_transactions_and_challans_have_full_rights
       - tests/test_manage_rights_and_removal.py::test_manage_expenses_checklists_tasks_and_purchases_have_full_rights
       - tests/test_manage_rights_and_removal.py::test_cartage_shows_only_after_receiving

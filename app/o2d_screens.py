@@ -50,6 +50,12 @@ def _admin_or_order_manager(user=Depends(auth.current_user)):
     if not access.can_use(user, "o2d_manage"):
         raise HTTPException(403, "Not allowed for your role.")
     return user
+
+
+def _may_delete_orders(user=Depends(_admin_or_order_manager)):
+    if not access.can_delete_orders(user):
+        raise HTTPException(403, "Only an admin, or someone given \"Manage orders: Manage + delete\", can delete an order. You can set it to Cancelled instead.")
+    return user
 MAX_ROWS = 200
 MAX_ADVANCE = Decimal("99999999.99")
 MAX_BULK = 100       # most orders one "Mark done" may save at once

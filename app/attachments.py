@@ -194,10 +194,10 @@ def order_photos(sl_no: int, user=Depends(ANY_VIEWER)):
 
 @router.delete("/orders/{sl_no}/photos/{attachment_key}")
 def delete_photo(sl_no: int, attachment_key: int, admin=Depends(ANY_VIEWER)):
-    """The admin or a person given "O2D - Manage orders" (the All orders details): remove one photo of an order - the record and the stored file. Recorded in the admin audit log."""
+    """The admin or a person given "Manage orders" at the level "Manage + delete" (the All orders details): remove one photo of an order - the record and the stored file. Recorded in the admin audit log."""
     from .admin import audit
-    if not access.can_use(admin, "o2d_manage"):
-        raise HTTPException(403, "Only an admin, or someone given \"Manage orders\", can delete a photo.")
+    if not access.can_delete_orders(admin):
+        raise HTTPException(403, "Only an admin, or someone given \"Manage orders: Manage + delete\", can delete a photo.")
     order = _visible_order(admin, sl_no)
     with db.cursor() as cur:
         cur.execute("DELETE FROM order_attachments WHERE attachment_key = %s AND order_key = %s RETURNING kind, object_key, uploaded_by",

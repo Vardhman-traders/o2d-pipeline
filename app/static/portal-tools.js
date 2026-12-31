@@ -11,12 +11,12 @@ const RANGE_FILTERS = [['min_amount', 'max_amount', 'Amount (Rs)'], ['min_cartag
 const ORDER_COLS = [['sl_no', 'Sl'], ['order_date', 'Order date'], ['dc_inv_no', 'DC/Inv'], ['stage', 'Stage'], ['channel', 'Via'],
   ['delivery_status', 'Delivery'], ['payment_status', 'Payment'], ['amount_received', 'Amount'], ['cartage', 'Cartage'], ['hours_to_deliver', 'Hours']];
 
-// The admin, or a person given "Manage orders" with full (not View only) access.
-function canManageOrders() {
-  return S.user.role === 'admin' || ((S.user.pages || []).includes('o2d_manage') && !(S.user.view_only_pages || []).includes('o2d_manage'));
-}
+// The admin, or a person given "Manage orders" with full (not View only) access. Deleting needs its second level, "Manage + delete".
+const hasFull = (page) => S.user.role === 'admin' || ((S.user.pages || []).includes(page) && !(S.user.view_only_pages || []).includes(page));
+function canManageOrders() { return hasFull('o2d_manage'); }
+function canDeleteOrders() { return canManageOrders() && hasFull('o2d_delete'); }
 
-// They can add, edit or permanently delete any order here, active or archived - no need to go through
+// They can add, edit or (second level) permanently delete any order here, active or archived - no need to go through
 // the O2D "view as" screens first. Edit reuses the same endpoint those screens' admin form uses.
 // "2026-10-25T11:00:00+00:00" -> "2026-10-25T11:00": the wall-clock time exactly as the dispatch screens store and show it (no zone shift),
 // so saving the form without touching the box leaves the delivery time as it was.
@@ -50,11 +50,11 @@ function openOrderAdd(options, onSaved) {
 
 function openOrderEdit(row, options, onSaved) {
   const photos = h('div', { id: 'editPhotos' });
-  showOrderPhotos(row.sl_no, photos, true);   // the order's photos, each with a Delete photo button, plus Add photo
+  showOrderPhotos(row.sl_no, photos, true);   // the order's photos, each with a Delete photo button (if they may delete), plus Add photo
   const sel = (key) => [['', '-- no change --'], ...(options[key] || []).map((v) => [v, v])];
   formDialog({
     title: `Edit order ${row.dc_inv_no || row.sl_no}`, submitLabel: 'Save', after: photos,
-    extraButtons: [{ text: 'Delete order', danger: true, onClick: (dlg) => deleteOrder(row, (n) => { dlg.close(); onSaved(n); }) }],
+    extraButtons: canDeleteOrders() ? [{ text: 'Delete order', danger: true, onClick: (dlg) => deleteOrder(row, (n) => { dlg.close(); onSaved(n); }) }] : [],
     fields: [
       { name: 'orderRcvdDate', label: 'Order date', type: 'date', value: row.order_date },
       { name: 'dcNo', label: 'DC / Inv No', value: row.dc_inv_no || '' },
@@ -262,7 +262,7 @@ async function renderOrders(panel) {
           onclick: () => { st.dir = st.sort === k ? (st.dir === 'asc' ? 'desc' : 'asc') : (k === 'order_date' || k === 'sl_no' ? 'desc' : 'asc'); st.sort = k; st.offset = 0; load(); } },
           l, h('span', { class: 'sort-arrow', 'aria-hidden': 'true', text: st.sort === k ? (st.dir === 'asc' ? ' ▲' : ' ▼') : ' ⇅' })))), h('th', { text: canManageOrders() ? 'Actions' : '' }));
       const money = (v) => (v == null ? '' : fmtInt(v));
-      const canEditOrders = canManageOrders();   // edit or delete any order, even a closed one
+      const canEditOrders = canManageOrders(), mayDelete = canDeleteOrders();   // any order, even a closed one
       const body = data.rows.map((r) => h('tr', { class: 'clickable-row', tabindex: '0', title: 'Open order details', onclick: () => openOrderDetail(r.sl_no),
         onkeydown: (e) => { if (e.key === 'Enter') openOrderDetail(r.sl_no); } },
         h('td', { text: r.sl_no }), h('td', { text: fmtDate(r.order_date) }), h('td', { text: r.dc_inv_no }),
@@ -273,7 +273,7 @@ async function renderOrders(panel) {
         h('td', { class: 'row', style: 'gap:4px' },
           h('button', { class: 'btn small', text: 'View', onclick: (e) => { e.stopPropagation(); openOrderDetail(r.sl_no); } }),
           canEditOrders ? h('button', { class: 'btn small', text: 'Edit', onclick: (e) => { e.stopPropagation(); openOrderEdit(r, options, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null,
-          canEditOrders ? h('button', { class: 'btn small danger', text: 'Delete', onclick: (e) => { e.stopPropagation(); deleteOrder(r, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null)));
+          mayDelete ? h('button', { class: 'btn small danger', text: 'Delete', onclick: (e) => { e.stopPropagation(); deleteOrder(r, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null)));
       const last = Math.min(st.offset + st.limit, data.total);
       const prev = h('button', { class: 'btn small', text: '‹ Previous', disabled: st.offset === 0 || null, onclick: () => { st.offset = Math.max(0, st.offset - st.limit); load(); } });
       const next = h('button', { class: 'btn small', text: 'Next ›', disabled: last >= data.total || null, onclick: () => { st.offset += st.limit; load(); } });
@@ -522,7 +522,7 @@ function shrinkPhoto(file) {
 }
 
 // The dispatch and receiving photos taken on the O2D screens, shown on the order's details. canAdd (All orders > Edit) also lets
-// photos be added; Delete photo needs the admin or "Manage orders" on the server.
+// photos be added; Delete photo needs the admin or "Manage + delete".
 async function showOrderPhotos(slNo, body, canAdd) {
   let d;
   try { d = await api(`/o2d/orders/${slNo}/photos`); } catch { return; }
@@ -548,7 +548,7 @@ async function showOrderPhotos(slNo, body, canAdd) {
     } });
     box.append(h('a', { href: p.url, target: '_blank', rel: 'noopener',
       title: `${p.kind} photo by ${p.uploadedBy || '?'} - ${fmtExact(p.uploadedAt)} IST`, style: 'display:block;width:140px;height:140px;border-radius:10px;overflow:hidden;border:1px solid var(--border)' },
-      h('img', { src: p.url, alt: p.kind + ' photo', style: 'width:100%;height:100%;object-fit:cover' })), del);
+      h('img', { src: p.url, alt: p.kind + ' photo', style: 'width:100%;height:100%;object-fit:cover' })), canDeleteOrders() ? del : '');
     return box;
   };
   const fill = (photos) => {
