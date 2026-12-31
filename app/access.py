@@ -82,7 +82,7 @@ PAGES: dict[str, tuple[str, str]] = {
     "decor_edit": ("VT Decor", "VT Decor - Edit & delete (on top of Staff or Owner: delete payments, expenses, items and photos, revise the contract "
                                "amount, mark Completed / Active, on the clients the person can see; the admin always can; View only = no)"),
     "decor_all": ("VT Decor", "VT Decor - See all data (on top of Staff or Owner: sees every client, payment, expense, quotation and photo, the Staff "
-                              "view and GP & profit, VIEW ONLY - cannot change anyone else's clients; the ledger stays admin-only)"),
+                              "view and GP & profit. With Staff: view only. With Owner: also edits and deletes everyone's; the ledger stays admin-only)"),
     # ---- Attendance (the check-in page needs no sign-in: it is a button on the login page, so it is not a page here)
     "att_owner": ("Attendance", "Attendance - Owner dashboard (today, reports, salary, advances, PINs, employees)"),
 }
@@ -178,9 +178,9 @@ AREAS: list[dict] = [
     {"key": "decor", "group": "VT Decor", "label": "VT Decor", "help": "Site-work clients, payments and profit.", "levels": [
         _lv("staff", "Staff", ["decor_staff"], "Own clients: payments, expenses, photos, quotations."),
         _lv("staff_edit", "Staff + edit and delete", ["decor_staff", "decor_edit"], "Also deletes payments, expenses, items and photos, revises the contract amount, marks Completed."),
-        _lv("owner", "Owner", ["decor_owner"], "Every client of their own, GP and profit, staff view, edit and delete.")]},
+        _lv("owner", "Owner", ["decor_owner"], "Every client of their own, GP and profit, edit and delete. To edit and delete everyone's, also give See all data.")]},
     {"key": "decor_all", "group": "VT Decor", "label": "VT Decor: see all data", "help": "", "levels": [
-        _lv("all", "See all data", ["decor_all"], "Sees every client, payment, quotation and photo of everyone - view only; cannot change other people's clients.")]},
+        _lv("all", "See all data", ["decor_all"], "Sees every client, payment, quotation and photo of everyone. Together with Owner: also edits and deletes them. With Staff, or as view only: only looks.")]},
     {"key": "attendance", "group": "Attendance", "label": "Attendance - owner dashboard", "help": "", "levels": [
         _lv("owner", "Owner dashboard", ["att_owner"], "Today, reports, salary, advances, PINs and employees.")]},
 ]

@@ -7,7 +7,8 @@ How it works (this replaces the Google Apps Script "Code.gs"; the page is the or
   - who the person is comes from the sign-in only; the role the page sends is ignored. DATA VISIBILITY: an administrator sees
     everything; every other person (Owner page or Staff page alike) sees only what they created themselves - the clients they
     added or were assigned (with those clients' payments, expenses, items, photos) and the quotations they saved. Nobody sees anyone else's.
-    The Owner page only adds the edit/delete/revise buttons on the person's own clients. Business-wide screens (ledger, monthly
+    The Owner page only adds the edit/delete/revise buttons on the person's own clients. "See all data" shows everyone's clients, view only -
+    except to an Owner: the Owner page AND "See all data", both at full access, may edit and delete every client and quotation. Business-wide screens (ledger, monthly
     overheads, stage percentages) are administrator-only;
   - money is stored in rupees (the page divides what is typed by 100, as before);
   - product types, their stages and the share each stage should bring (Wallpaper 40/30/20/10), payment modes and the expense
@@ -48,16 +49,17 @@ def _who(user) -> dict:
         raise HTTPException(403, "Password change required. POST /auth/change-password first.")
     held = access.effective_access(user)
     admin = user["role"] == "admin"
-    see_all = admin or ALL_PAGE in held     # "VT Decor - See all data" (Setup > Who sees which page): reads everything, changes nothing of anyone else's
+    see_all = admin or ALL_PAGE in held     # "VT Decor - See all data" (Setup > Who sees which page): reads everything ...
+    full = admin or (held.get(OWNER_PAGE) == "edit" and held.get(ALL_PAGE) == "edit")     # ... and an Owner who holds it also changes everything
     uname = user["username"].strip().lower()
     me = "owner" if admin else (uname if uname != "owner" else "owner~")   # "owner" is reserved for administrators
     if admin or OWNER_PAGE in held:
         edit = admin or held.get(OWNER_PAGE) == "edit"
-        return {"role": "owner", "me": me, "admin": admin, "all": see_all, "edit": edit, "manage": edit, "name": user["display_name"]}
+        return {"role": "owner", "me": me, "admin": admin, "all": see_all, "full": full, "edit": edit, "manage": edit, "name": user["display_name"]}
     if STAFF_PAGE in held:
         edit = held[STAFF_PAGE] == "edit"
         # "manage" = may delete / revise / change status; a staff member gets it from the page "VT Decor - Edit & delete" at full access
-        return {"role": uname, "me": me, "admin": False, "all": see_all, "edit": edit, "manage": edit and held.get(EDIT_PAGE) == "edit",
+        return {"role": uname, "me": me, "admin": False, "all": see_all, "full": False, "edit": edit, "manage": edit and held.get(EDIT_PAGE) == "edit",
                 "name": user["display_name"]}
     raise HTTPException(403, access.NO_ACCESS_MESSAGE)
 
@@ -83,8 +85,8 @@ def _day(v) -> date:
 
 
 def _mine(who: dict, client: dict) -> bool:
-    """May this person CHANGE the client? An administrator, or the person who added it / it was assigned to."""
-    return who["admin"] or who["me"] in ((client["added_by"] or "").strip().lower(), (client["assigned_to"] or "").strip().lower())
+    """May this person CHANGE the client? An administrator, an Owner with "See all data", or the person who added it / it was assigned to."""
+    return who["admin"] or who.get("full", False) or who["me"] in ((client["added_by"] or "").strip().lower(), (client["assigned_to"] or "").strip().lower())
 
 
 def _visible(who: dict, client: dict) -> bool:
@@ -200,7 +202,7 @@ def get_config(user, who, p):
             cur.execute("SELECT username, display_name FROM dim_user WHERE user_key = ANY(%s) ORDER BY lower(display_name)", (list(ids),))
             staff += [{"id": r["username"].strip().lower(), "name": r["display_name"]} for r in cur.fetchall()
                       if r["username"].strip().lower() != "owner"]
-    return {"ok": True, "role": who["role"], "name": who["name"], "admin": who["admin"], "all": who["all"], "me": who["me"], "edit": who["edit"], "manage": who["manage"],
+    return {"ok": True, "role": who["role"], "name": who["name"], "admin": who["admin"], "all": who["all"], "full": who["full"], "me": who["me"], "edit": who["edit"], "manage": who["manage"],
             "productTypes": [{"name": t["type_name"], "percent": t["percent_stages"],
                               "stages": [{"name": s["stage_name"], "pct": s["target_pct"]} for s in stages
                                          if s["product_type_key"] == t["type_key"]]} for t in types],
@@ -923,7 +925,7 @@ def _quotation_row(cur, who, performa_no, for_write: bool = True) -> dict:
     r = cur.fetchone()
     if not r:
         raise HTTPException(404, "That quotation was not found - it may have been deleted.")
-    if not (who["admin"] or (r["created_by"] or "") == who["me"] or (who["all"] and not for_write)):
+    if not (who["full"] or (r["created_by"] or "") == who["me"] or (who["all"] and not for_write)):
         raise HTTPException(403, "Access denied")
     return r
 
@@ -957,8 +959,8 @@ def update_quotation(user, who, p):
 
 
 def delete_quotation(user, who, p):
-    if not who["admin"]:
-        return {"ok": False, "msg": "Only the administrator can delete a quotation."}
+    if not who["full"]:
+        return {"ok": False, "msg": "Only the administrator, or an Owner with \"See all data\", can delete a quotation."}
     with db.cursor() as cur:
         r = _quotation_row(cur, who, p.get("performaNo"))
         cur.execute("INSERT INTO admin_audit_log (admin_user_key, admin_username, action, target, details) VALUES (%s, %s, 'decor.quotation_delete', %s, %s)",
