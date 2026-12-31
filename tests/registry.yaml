@@ -390,3 +390,5 @@ entries:
       - tests/test_manage_rights_and_removal.py::test_cartage_shows_only_after_receiving
       - tests/test_manage_rights_and_removal.py::test_the_dispatch_page_does_not_fill_in_a_receiving_date_by_itself
       - tests/test_manage_rights_and_removal.py::test_every_action_the_attendance_dashboard_calls_is_in_its_bridge
+      - tests/test_manage_rights_and_removal.py::test_the_payments_page_is_told_everything_the_server_says_about_the_person
+      - tests/test_decor_see_all.py::test_an_owner_with_see_all_edits_and_deletes_everyones_and_nothing_less_does

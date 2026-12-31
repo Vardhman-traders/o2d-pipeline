@@ -308,3 +308,32 @@ def test_every_action_the_attendance_dashboard_calls_is_in_its_bridge():
     called = set(re.findall(r"\.(\w+)\(PWD\b", page))
     assert {"deleteEmployee", "purgeEmployee"} <= called
     assert {n for n in called if f"'{n}'" not in bridge} == set()
+
+
+def test_the_payments_page_is_told_everything_the_server_says_about_the_person(client, db_conn, seed):
+    """"Manage" on Transactions showed no Edit / Delete buttons: the bridge (api.js) copied the server's answer field by field and left out
+    canManageTxn. Runs the real api.js on the real answer."""
+    import json
+    import shutil
+    import subprocess
+
+    from tests.conftest import ROOT
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    boss, name = user(client, db_conn, "accounts")
+    grant(db_conn, name, "pay_account", "pay_txn_manage", "pay_expense_manage", "pay_challan")
+    told = client.get("/payments/bootstrap", headers=boss).json()
+    assert told["canManageTxn"] is True
+    script = """
+      const [answer, bridge] = JSON.parse(process.argv[1]);
+      global.window = { VT_MODULE: 'payments', location: {} };
+      global.document = { addEventListener() {} };
+      global.sessionStorage = { getItem: () => 't' };
+      global.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify(answer) });
+      require(bridge);
+      window.VT.run.withSuccessHandler((r) => console.log(JSON.stringify(r))).login();
+    """
+    given = json.dumps([told, str(ROOT / "app/static/modules/api.js")])
+    out = subprocess.run([node, "-e", script, given], capture_output=True, text=True, encoding="utf-8", timeout=30, check=True).stdout
+    assert json.loads(out) == {**told, "success": True}

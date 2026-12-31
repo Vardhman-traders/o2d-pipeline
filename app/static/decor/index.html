@@ -654,7 +654,7 @@ var STAFF_ALL_CLIENTS = [];
 var CURRENT_STAFF    = '';
 
 var STAFF_LIST = [];
-var CAN_EDIT=false,CAN_MANAGE=false,SEE_ALL=false,EDIT_ROW=null;
+var CAN_EDIT=false,CAN_MANAGE=false,SEE_ALL=false,CAN_ALL=false,EDIT_ROW=null;
 var CFG = { productTypes: [], paymentModes: [], expenseTypes: [], staff: [], statementNote: '' };
 var STAFF_COLORS = ['#1565C0','#6A1B9A','#2E7D32','#C62828','#E65100','#00838F','#AD1457'];
 
@@ -662,7 +662,7 @@ var STAFF_COLORS = ['#1565C0','#6A1B9A','#2E7D32','#C62828','#E65100','#00838F',
 function portalStart(){
   gas('getConfig',{}).then(function(cfg){
     if(!cfg||!cfg.ok){document.body.innerHTML='<div style="padding:40px;font-family:sans-serif;text-align:center">'+esc((cfg&&cfg.msg)||'Could not open VT Decor')+'<br><br><a href="/">Back to home</a></div>';return;}
-    CFG=cfg;ROLE=cfg.role;IS_ADMIN=!!cfg.admin;CAN_EDIT=!!cfg.edit;CAN_MANAGE=!!cfg.manage;SEE_ALL=!!cfg.all;
+    CFG=cfg;ROLE=cfg.role;IS_ADMIN=!!cfg.admin;CAN_EDIT=!!cfg.edit;CAN_MANAGE=!!cfg.manage;SEE_ALL=!!cfg.all;CAN_ALL=!!cfg.full;
     STAFF_LIST=cfg.staff.map(function(s,i){return {id:s.id,name:s.name,color:s.id==='owner'?'#E65100':STAFF_COLORS[i%STAFF_COLORS.length],initial:(s.name||'?').charAt(0).toUpperCase()};});
     fillLists();
     document.getElementById('loginScreen').style.display='none';
@@ -1476,7 +1476,7 @@ function renderQuotations(){
   var badge={Lead:'badge-am',Approved:'badge-gr',Lost:'badge-re'};
   var html='<table><thead><tr><th>Performa No.</th><th>Date</th><th>Party</th><th>Mobile</th><th>Grand Total</th><th>By</th><th>Status</th><th>Actions</th></tr></thead><tbody>';
   list.forEach(function(x){
-    var no=esc(x.performaNo), mine=IS_ADMIN||(x.createdBy||'')===(CFG.me||'');   // others' quotations are view-only
+    var no=esc(x.performaNo), mine=CAN_ALL||(x.createdBy||'')===(CFG.me||'');   // others' quotations are view-only
     html+='<tr><td><b>'+no+'</b></td><td>'+esc(x.timestamp)+'</td><td>'+esc(x.client)+'</td><td>'+esc(x.mobile)+'</td><td class="num">'+R(x.grand)+'</td><td>'+esc(x.createdBy)+'</td>'
       +'<td><span class="badge '+(badge[x.status]||'badge-bl')+'">'+esc(x.status)+'</span>'+(x.clientId?' <span style="font-size:.72rem;color:var(--t3)">client '+esc(x.clientId)+'</span>':'')+'</td>'
       +'<td style="white-space:nowrap"><button class="btn btn-outline btn-sm" onclick="openQuotationPage(\''+no+'\',\'view\')">View</button> '
@@ -1484,7 +1484,7 @@ function renderQuotations(){
       +(mine&&x.status!=='Approved'?'<button class="btn btn-sm" style="background:var(--gr);color:#fff" onclick="setQuotationStatus(\''+no+'\',\'Approved\')">Approved</button> ':'')
       +(mine&&x.status==='Lead'?'<button class="btn btn-sm" style="background:var(--am);color:#fff" onclick="setQuotationStatus(\''+no+'\',\'Lost\')">Lost</button> ':'')
       +(mine&&x.status==='Lost'?'<button class="btn btn-outline btn-sm" onclick="setQuotationStatus(\''+no+'\',\'Lead\')">Back to lead</button> ':'')
-      +(IS_ADMIN?'<button class="btn btn-sm" style="background:var(--re);color:#fff" onclick="deleteQuotation(\''+no+'\')">Delete</button>':'')+'</td></tr>';
+      +(CAN_ALL?'<button class="btn btn-sm" style="background:var(--re);color:#fff" onclick="deleteQuotation(\''+no+'\')">Delete</button>':'')+'</td></tr>';
   });
   host.innerHTML=html+'</tbody></table>';
 }
