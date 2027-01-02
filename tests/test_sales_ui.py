@@ -91,7 +91,11 @@ def test_one_order_through_every_role_screen(base_url):
             page.click(".login-screen button[type=submit]")
             if expect_portal_error:
                 return page
-            page.click("text=O2D Portal")
+            page.wait_for_selector("text=O2D Portal")
+            if role == "shop":   # the portal now opens the rebuilt Shop screen (test_shop_entry_ui.py)
+                page.goto(base_url.rstrip("/") + "/sales/")   # its old page still works
+            else:
+                page.click("text=O2D Portal")
             return page
 
         bad = page_for("shop", "wrong-password-1", expect_portal_error=True)

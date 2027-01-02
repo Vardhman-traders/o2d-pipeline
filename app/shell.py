@@ -36,6 +36,9 @@ ADMIN_ONLY = ("admin",)  # instead of page keys: only the admin
 DECOR = ("decor_owner", "decor_staff")
 TASKS = ("deleg_mine", "deleg_week", "deleg_scoreboard", "deleg_manage", "chk_mine", "chk_calendar", "chk_manage")
 
+# The order screens that are rebuilt: these open in the portal, the others on the old page (/sales/).
+O2D_NEW = {"shop": "/#o2d/shop"}
+
 # One entry per module, in menu order.
 # slot = the digit of its Alt key: fixed for good, so fingers can learn it (4 is kept for Stock).
 # url = where it opens. screens = (name, url, pages that open it); a url's "#part" is the tab the page opens on.
@@ -64,7 +67,10 @@ MENU: list[dict] = [
         "icon": "truck",
         "note": "Orders, from the shop to the customer",
         "url": "/sales/",
-        "screens": [(s["label"], "/sales/#" + s["view"], (s["page"],)) for s in access.O2D_SCREENS],
+        "sub": True,
+        "screens": [
+            (s["label"], O2D_NEW.get(s["view"], "/sales/#" + s["view"]), (s["page"],)) for s in access.O2D_SCREENS
+        ],
     },
     {
         "key": "purchase",
@@ -170,7 +176,7 @@ MENU: list[dict] = [
 # The revamp, screen by screen: the addresses already redesigned. Everything else shows the admin a lock in the menu,
 # on Home and in Ctrl+K (staff never see it, and a locked screen opens and works as always).
 # Add an address when its screen is done.
-REDESIGNED = {"/", "/#dashboard/overview", "/#dashboard/orders"}
+REDESIGNED = {"/", "/#dashboard/overview", "/#dashboard/orders", *O2D_NEW.values()}
 _MODULES = {m["key"]: m for m in access.MODULES}
 
 
@@ -189,6 +195,10 @@ def menu_for(user) -> list[dict]:
             for t, u, pages in m["screens"]
             if may(pages)
         ]
+        # a module on an old page opens on its first rebuilt screen, if this person has one
+        rebuilt = (
+            "" if src["url"].startswith("/#") else next((s["url"] for s in screens if s["url"].startswith("/#")), "")
+        )
         allowed = m["key"] == "home" or (may(src["pages"]) if "module" in m else bool(screens))
         if allowed:
             out.append(
@@ -199,7 +209,7 @@ def menu_for(user) -> list[dict]:
                     "title": m.get("title") or src["title"],
                     "icon": m["icon"],
                     "note": m["note"],
-                    "url": src["url"],
+                    "url": rebuilt or src["url"],
                     "screens": screens,
                     "sub": m.get("sub", False),
                     "locked": any(s["locked"] for s in screens) if screens else admin and src["url"] not in REDESIGNED,
@@ -401,11 +411,12 @@ def search_for(user, text: str) -> list[dict]:
     screen = next((s["view"] for s in access.O2D_SCREENS if s["search"] and s["page"] in held), None)
     if not (full or screen):
         return []
+    lookup = O2D_NEW.get(str(screen), f"/sales/#{screen}")  # the screen that looks a bill number up
     return [
         {
             "title": f"{o['dcNo'] or 'No bill number'}  ·  {o['shippingLocation'] or 'No address'}",
             "note": f"{o['stage']}, Sl {o['slNo']}",
-            "url": f"/#order/{o['slNo']}" if full else f"/sales/#{screen}/{quote(o['dcNo'], safe='')}",
+            "url": f"/#order/{o['slNo']}" if full else f"{lookup}/{quote(o['dcNo'], safe='')}",
         }
         for o in o2d_screens.find_orders(user, text)
         if full or o["dcNo"]

@@ -454,6 +454,27 @@ def shop_screen(request: Request, user=Depends(access.require_page("o2d_shop")))
     return screen_response(request, user, build)
 
 
+def _usual_addresses(user) -> list[str]:
+    """The addresses used most in the last 180 days, so a few letters find them. Only from orders this person may see."""
+    from . import main
+    vis_sql, vis_params = roles.visibility(user)
+    with db.cursor() as cur:
+        cur.execute("SELECT mode() WITHIN GROUP (ORDER BY btrim(t.shipping_location)) AS address "
+                    f"FROM ({main.ORDER_SELECT} WHERE {vis_sql} AND d.full_date >= %s) t "
+                    "WHERE btrim(t.shipping_location) <> '' "
+                    "GROUP BY lower(btrim(t.shipping_location)) ORDER BY count(*) DESC, 1 LIMIT 300",
+                    [*vis_params, today_ist() - timedelta(days=180)])
+        return [r["address"] for r in cur.fetchall()]
+
+
+@router.get("/order-form")
+def order_form(user=Depends(access.require_page("o2d_shop", "o2d_manage"))):
+    """Everything the order form offers to choose from: the same lists as the Shop screen, and the usual addresses."""
+    lists = _dropdowns("shop")
+    offered = {k: lists[k] for k in ("orderVia", "typeOfSubmission", "eitherTypes", "advanceMode")}
+    return {"ok": True, **offered, "addresses": _usual_addresses(user)}
+
+
 @router.get("/godown")
 def godown_screen(request: Request, user=Depends(access.require_page("o2d_godown"))):
     def build():
@@ -1263,21 +1284,43 @@ def void_gap(body: GapVoid, user=Depends(ANY_VIEWER)):
     return {"ok": True}
 
 
+def _series_picked(cur, type_name: str, bill: str | None) -> tuple[str | None, bool]:
+    """(bill series of this submission type, is the shop's Challan / Invoice pick still needed?)"""
+    series = doc_numbers.series_of(cur, type_name)
+    if series not in ("Both", "Goods Return"):
+        return series, False
+    pick = (bill or "").strip().lower()      # the order is tagged to one series: the one the shop picked
+    if pick not in ("challan", "invoice"):
+        return series, True
+    if series == "Both":
+        return doc_numbers.SERIES[pick], False
+    return "Sales Return Challan" if pick == "challan" else "Sales Return Invoice", False
+
+
+@router.get("/next-number")
+def next_number(type_name: str, date_: date = Query(alias="date"), bill: str | None = Query(default=None, max_length=10),
+                user=Depends(access.require_page("o2d_shop", "o2d_missing_entry", "o2d_manage"))):
+    """For the order form: the last number entered in this type's bill series, and the one that comes next."""
+    with db.cursor() as cur:
+        series, choose = _series_picked(cur, type_name, bill)
+        if not series or choose:
+            return {"ok": True, "series": series, "last": None, "next": None}
+        return {"ok": True, "series": series, **doc_numbers.next_number(cur, series, date_)}
+
+
 @router.get("/doc-check")
 def doc_check(type_name: str, date_: date = Query(alias="date"), number: str = Query(max_length=50),
               bill: str | None = Query(default=None, max_length=10),
-              user=Depends(access.require_page("o2d_shop", "o2d_missing_entry"))):
+              user=Depends(access.require_page("o2d_shop", "o2d_missing_entry", "o2d_manage"))):
     """Used by the order form while a number is typed: which bill series is this submission type (if any), is the number digits,
     already taken, or skipping ahead of the series? For a type that allows either series, `bill` is the shop's Challan / Invoice pick."""
     with db.cursor() as cur:
-        series = doc_numbers.series_of(cur, type_name)
+        series, choose = _series_picked(cur, type_name, bill)
         if not series:
             return {"ok": True, "series": None, "duplicate": False, "skipped": []}
-        if series in ("Both", "Goods Return"):   # the order is tagged to one series: the one the shop picked
-            pick = (bill or "").strip().lower()
-            if pick not in ("challan", "invoice"):
-                return {"ok": True, "series": series, "needsChoice": True, "help": doc_numbers.CHOOSE_HELP, "duplicate": False, "skipped": []}
-            series = doc_numbers.SERIES[pick] if series == "Both" else ("Sales Return Challan" if pick == "challan" else "Sales Return Invoice")
+        if choose:
+            return {"ok": True, "series": series, "needsChoice": True, "help": doc_numbers.CHOOSE_HELP,
+                    "duplicate": False, "skipped": []}
         if not number.strip().isdigit():
             return {"ok": True, "series": series, "notDigits": True, "duplicate": False, "skipped": []}
         return {"ok": True, "series": series, **doc_numbers.check_entry(cur, series, date_, int(number))}

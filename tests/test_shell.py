@@ -56,7 +56,7 @@ def test_every_address_in_the_menu_is_a_page(client, db_conn, seed):
 def test_the_menu_shows_only_what_the_person_may_open(client, db_conn, seed):
     shop = _menu(client, login(client, db_conn, "shop"))
     assert "setup" not in shop and "dashboard" not in shop and "payments" not in shop
-    assert "/sales/#shop" in {s["url"] for s in shop["o2d"]["screens"]}
+    assert "/#o2d/shop" in {s["url"] for s in shop["o2d"]["screens"]}
     assert "/sales/#godown" not in {s["url"] for s in shop["o2d"]["screens"]}
     h = login(client, db_conn, "cartage")
     before = _menu(client, h)

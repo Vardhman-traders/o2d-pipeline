@@ -52,7 +52,8 @@ def _sign_in(browser, base, username):
     page.fill(".login-screen input[type=text]", username)
     page.fill(".login-screen input[type=password]", PW)
     page.click(".login-screen button[type=submit]")
-    page.click("text=O2D Portal")
+    page.wait_for_selector("text=O2D Portal")
+    page.goto(base.rstrip("/") + "/sales/")      # the old page: for the shop and the admin the portal now opens the rebuilt Shop screen
     try:
         page.wait_for_selector("#appScreen", state="visible", timeout=15000)
     except Exception:

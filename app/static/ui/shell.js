@@ -66,7 +66,7 @@ window.VTShell = (() => {
     return st.menu;
   }
   const moduleOf = (key) => st.menu.find((m) => m.key === key);
-  const canOrder = () => st.menu.some((m) => m.screens.some((x) => x.url === '/sales/#shop'));
+  const canOrder = () => st.menu.some((m) => m.screens.some((x) => x.url === '/#o2d/shop'));
 
   // ---------------------------------------------------------------- short messages
   let toastTimer = null;
@@ -132,7 +132,9 @@ window.VTShell = (() => {
   }
   function newOrder() {
     if (!canOrder()) return toast('You do not have the Shop screen, so you cannot place orders.');
-    return open('/sales/#shop');
+    const form = document.querySelector('form[data-new-order]');
+    if (st.portal && visible(form) && !topDialog()) return firstEmpty(form).focus();      // already there: nothing typed is lost
+    return open('/#o2d/shop');
   }
   function openSlot(digit) {
     const m = st.menu.find((x) => x.slot === digit);
@@ -188,7 +190,7 @@ window.VTShell = (() => {
       box.append(link(m.url, 'vs-item' + (m.key === current ? ' on' : '') + (m.locked ? ' vs-old' : ''), { id: m.key === 'home' ? 'homeBtn' : null, 'data-module': m.key,
         'aria-current': m.key === current ? 'page' : null }, icon(m.icon), el('span', { text: m.title }), m.locked ? lock() : null, kbd('Alt ' + m.slot)));
       if (m.sub && m.screens.length > 1 && (m.key === current || part === 'all')) {
-        box.append(el('div', { class: 'vs-subs', role: 'group', 'aria-label': m.title }, m.screens.map((x) => link(x.url, 'vs-sub' + (x.url === part ? ' on' : ''), { 'aria-current': x.url === part ? 'page' : null }, x.title))));
+        box.append(el('div', { class: 'vs-subs', role: 'group', 'aria-label': m.title }, m.screens.map((x) => link(x.url, 'vs-sub' + (x.url === part ? ' on' : ''), { 'aria-current': x.url === part ? 'page' : null }, x.title, x.locked ? lock(13) : null))));
       }
     }
     if (st.links.length) box.append(el('small', { text: 'Links' }), ...st.links.map((l) => link(l.url, 'vs-item', {}, icon('link'), el('span', { text: l.name }))));
@@ -291,7 +293,7 @@ window.VTShell = (() => {
   // ---------------------------------------------------------------- all keys
   function help() {
     closeOurs();
-    const keys = [['Ctrl K', 'Go to any screen or order'], canOrder() && ['F8', 'New order, from any screen'],
+    const keys = [['Ctrl K', 'Go to any screen or order'], canOrder() && ['F8', 'New order, from any screen'], canOrder() && st.portal && ['F7', 'In a new order: copy the last one, without its number'],
       ...st.menu.map((m) => ['Alt ' + m.slot, m.title]),
       ...(st.portal ? [['Enter', 'In a form: the next box (boxes already filled are skipped)'], ['Shift Enter', 'In a form: back one box'], ['F2', 'Save the form'],
         ['↑ ↓', 'Move in a list; Enter opens the line'], ['← →', 'Next or previous tab, when a tab is selected']] : []),
@@ -306,6 +308,7 @@ window.VTShell = (() => {
   // ---------------------------------------------------------------- forms: Enter goes to the next box, F2 saves
   // A form takes part with class "kf"; its save button carries data-save (it may sit outside the form, in the same window).
   const saveOf = (root) => Array.from(root.querySelectorAll('[data-save]')).find((b) => visible(b) && !b.disabled);
+  const firstEmpty = (form) => { const boxes = Array.from(form.querySelectorAll('input,select,textarea')).filter((x) => visible(x) && !x.disabled); return boxes.find(emptyBox) || boxes[0]; };
   const emptyBox = (x) => x.type !== 'checkbox' && x.type !== 'radio' && !x.value.trim();
   function step(box, back) {
     const form = box.closest('form.kf');
@@ -343,7 +346,8 @@ window.VTShell = (() => {
     if (!st.portal || !st.ready) return;
     const dlg = topDialog();
     if (k === 'F2') { take(); const save = saveOf(dlg || document); if (save) save.click(); return; }
-    if (k === 'Enter' && /^(INPUT|SELECT)$/.test(e.target.tagName) && e.target.closest('form.kf')) { take(); return step(e.target, e.shiftKey); }
+    if (e.target.vtPick && e.target.vtPick.key(e)) return take();      // a box with a list (portal-entry.js) has the first say
+    if (k === 'Enter' && (/^(INPUT|SELECT)$/.test(e.target.tagName) || e.target.dataset?.enterNext !== undefined) && e.target.closest('form.kf')) { take(); return step(e.target, e.shiftKey); }
     if ((k === 'ArrowDown' || k === 'ArrowUp') && !e.shiftKey && arrow(e)) take();
     // Opening a line is the line's own click. Taken here so the same press cannot also press a button in the window it opens.
     if (k === 'Enter' && e.target.matches && e.target.matches('tr[tabindex]')) { take(); e.target.click(); }
@@ -372,6 +376,6 @@ window.VTShell = (() => {
   const start = (portal) => { st.portal = portal; };
   document.addEventListener('DOMContentLoaded', () => { if (!window.VT_PORTAL) startOldPage(); });
 
-  return { revamp, progress, lock, start, load, side, drawer, palette, help, newOrder, open, toast, icon, moduleOf, canOrder, link,
+  return { revamp, progress, lock, start, load, side, drawer, palette, help, newOrder, open, toast, step, icon, moduleOf, canOrder, link,
     setLinks: (links) => { st.links = links; }, menu: () => st.menu, stop: () => { st.ready = false; st.menu = []; st.links = []; } };
 })();

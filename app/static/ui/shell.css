@@ -23,7 +23,7 @@
 .vs-side a.vs-item.on { background: #234466; color: #fff; font-weight: 600; }
 /* the screens of the module you are in */
 .vs-side .vs-subs { display: flex; flex: none; flex-direction: column; gap: 1px; margin: 1px 0 4px 21px; padding-left: 10px; border-left: 1px solid #38536e; }
-.vs-side a.vs-sub { display: flex; align-items: center; min-height: 36px; padding: 2px 12px; border-radius: 8px; color: #c3d0dd; font-size: 15px; text-decoration: none; }
+.vs-side a.vs-sub { display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 2px 12px; border-radius: 8px; color: #c3d0dd; font-size: 15px; text-decoration: none; }
 .vs-side a.vs-sub:hover { background: #1a3551; }
 .vs-side a.vs-sub.on { background: #234466; color: #fff; font-weight: 600; }
 /* not redesigned yet: greyed, with a lock (admin only) */

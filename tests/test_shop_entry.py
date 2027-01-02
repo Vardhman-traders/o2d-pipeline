@@ -1,0 +1,64 @@
+# ruff: noqa: F811  (the shared fixtures are imported by name, the usual pytest pattern in this repo)
+"""What the new order form asks the server: the lists to choose from, the usual addresses and the next bill number."""
+
+from datetime import date, timedelta
+
+from app import doc_numbers
+from tests.conftest import bill_no
+from tests.test_o2d_screens import add, client, ensure_date, login, seed  # noqa: F401  (fixtures)
+
+LISTS = ("orderVia", "typeOfSubmission", "eitherTypes", "advanceMode")
+
+
+def _next(client, h, type_name, day, **more):
+    r = client.get("/o2d/next-number", headers=h, params={"type_name": type_name, "date": day.isoformat(), **more})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_the_form_offers_what_the_shop_screen_offers(client, db_conn, seed):
+    shop = login(client, db_conn, "shop")
+    form = client.get("/o2d/order-form", headers=shop).json()
+    old = client.get("/o2d/shop", headers=shop).json()["dropdowns"]
+    assert {k: form[k] for k in LISTS} == {k: old[k] for k in LISTS} and form["orderVia"]
+    for role in ("godown", "receiving"):
+        h = login(client, db_conn, role)
+        assert client.get("/o2d/order-form", headers=h).status_code == 403
+        assert client.get(
+            "/o2d/next-number", headers=h, params={"type_name": "Challan", "date": date.today().isoformat()}
+        ).status_code in (403,)
+
+
+def test_usual_addresses_are_listed_once_most_used_first(client, db_conn, seed):
+    shop = login(client, db_conn, "shop")
+    ensure_date(db_conn, date.today())
+    rare, often = "Rare " + bill_no(), "Often " + bill_no()
+    for place in (rare, often, often.upper(), often):
+        add(client, shop, date.today(), bill_no(), shippingLocation=place)
+    got = client.get("/o2d/order-form", headers=shop).json()["addresses"]
+    assert got.count(often) == 1 and often.upper() not in got
+    assert got.index(often) < got.index(rare)
+
+
+def test_the_next_number_follows_the_series(client, db_conn, seed):
+    shop, today = login(client, db_conn, "shop"), date.today()
+    dc = bill_no()
+    ensure_date(db_conn, today)
+    assert add(client, shop, today, dc)["success"]
+    got = _next(client, shop, "Challan", today)
+    assert got["series"] == "Challan" and got["next"] == got["last"] + 1 and got["last"] >= int(dc)
+    free = {"type_name": "Challan", "date": today.isoformat(), "number": str(got["next"])}
+    check = client.get("/o2d/doc-check", headers=shop, params=free).json()
+    assert check["duplicate"] is False and check["skipped"] == []  # the form would not complain about its own advice
+    assert _next(client, shop, "Challan", today + timedelta(days=3000))["next"] == 1  # every day starts at 1
+    assert _next(client, shop, "Cancelled", today) == {"ok": True, "series": None, "last": None, "next": None}
+
+
+def test_closed_numbers_are_passed_over(monkeypatch):
+    monkeypatch.setattr(doc_numbers, "_present", lambda *_: {4: None, 7: None})
+    monkeypatch.setattr(doc_numbers, "_voided", lambda *_: {8, 9})
+    assert doc_numbers.next_number(None, "Challan", date(2027, 1, 2)) == {"last": 7, "next": 10}
+    monkeypatch.setattr(doc_numbers, "_present", lambda *_: {})
+    monkeypatch.setattr(doc_numbers, "_voided", lambda *_: set())
+    assert doc_numbers.next_number(None, "Challan", date(2027, 1, 2)) == {"last": None, "next": 1}
+    assert doc_numbers.next_number(None, "Invoice", date(2027, 1, 2)) == {"last": None, "next": None}

@@ -336,6 +336,20 @@ def _present_by_day(cur, lo: date | None, hi: date, doc_type: str = "Challan") -
     return out
 
 
+def next_number(cur, doc_type: str, order_date: date) -> dict:
+    """What comes next in a series, for the order form: the highest one entered ("last") and the one after it ("next").
+    A daily series starts at 1; a yearly series with nothing entered yet has no advice. Numbers closed as "no bill" are
+    passed over."""
+    present = _present(cur, doc_type, *_window(doc_type, order_date))
+    if not present and doc_type not in DAILY:
+        return {"last": None, "next": None}
+    voided = _voided(cur, doc_type, series_key(doc_type, order_date))
+    n = max(present, default=0) + 1
+    while n in voided:
+        n += 1
+    return {"last": max(present, default=None), "next": n}
+
+
 def check_entry(cur, doc_type: str, order_date: date, number: int) -> dict:
     """Advice for the order form while a number is being typed: is it taken, and does it skip ahead of the series?"""
     lo, hi = _window(doc_type, order_date)

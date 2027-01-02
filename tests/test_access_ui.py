@@ -108,7 +108,8 @@ def test_no_access_request_approval_and_order_timeline(base_url, migrated_db_url
         boss.click("#homeBtn")
         boss.wait_for_selector("#tileO2d", state="visible", timeout=8000)
         portal_h = boss.locator(".topbar").bounding_box()["height"]
-        boss.click("#tileO2d")
+        boss.click("#tileO2d")  # opens on the rebuilt Shop screen; the old page is one click further
+        boss.click('.vs-sub:text-is("Godown")')
         boss.wait_for_selector("#backToPortalBtn", state="visible", timeout=8000)
         o2d_h = boss.locator("#appScreen .topbar").bounding_box()["height"]
         assert abs(portal_h - o2d_h) <= 1, (portal_h, o2d_h)

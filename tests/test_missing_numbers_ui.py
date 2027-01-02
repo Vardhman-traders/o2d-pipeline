@@ -22,7 +22,8 @@ def test_missing_numbers_panel_lists_clicks_and_clears(base_url):
         page.fill(".login-screen input[type=text]", "ui_shop")
         page.fill(".login-screen input[type=password]", PW)
         page.click(".login-screen button[type=submit]")
-        page.click("text=O2D Portal")
+        page.wait_for_selector("text=O2D Portal")
+        page.goto(base_url.rstrip("/") + "/sales/")   # the old page; the new one: test_shop_entry_ui.py
         page.wait_for_selector("#appScreen", state="visible")
         expect(page.locator("#shop_orderVia option", has_text=re.compile(r"^Call$"))).to_have_count(1, timeout=8000)
 
@@ -68,7 +69,8 @@ def test_reports_are_one_multi_select_and_download_one_pdf_each(base_url, migrat
         page.fill(".login-screen input[type=text]", "ui_admin_reports")
         page.fill(".login-screen input[type=password]", PW)
         page.click(".login-screen button[type=submit]")
-        page.click("text=O2D Portal")
+        page.wait_for_selector("text=O2D Portal")
+        page.goto(base_url.rstrip("/") + "/sales/")   # the old page; the new one: test_shop_entry_ui.py
         page.click("#overview_filterToggle", timeout=10000)          # the reports card lives inside the closed "Filters & reports" panel
         page.wait_for_selector("#overview_reportsCard", state="visible", timeout=10000)
         assert page.locator("#overview_reportsCard .ov-btn", has_text="pending orders").count() == 0   # no more button wall

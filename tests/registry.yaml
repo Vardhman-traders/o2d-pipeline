@@ -481,3 +481,20 @@ entries:
       - tests/test_shell_ui.py::test_a_manager_without_the_shop_screen_gets_one_new_order_button_too
       - tests/test_shell_ui.py::test_pages_of_orders_and_one_way_to_add_one
       - tests/test_shell_ui.py::test_signing_out_leaves_no_menu_behind
+  - id: SHOP-1
+    what: The order form's own questions - the same lists as the Shop screen, usual addresses, the next bill number
+    speed: fast
+    tests:
+      - tests/test_shop_entry.py::test_the_form_offers_what_the_shop_screen_offers
+      - tests/test_shop_entry.py::test_usual_addresses_are_listed_once_most_used_first
+      - tests/test_shop_entry.py::test_the_next_number_follows_the_series
+      - tests/test_shop_entry.py::test_closed_numbers_are_passed_over
+  - id: SHOP-2
+    what: The Shop screen in the browser - an order placed without a mouse arrives as typed; mistakes are named; edit, missing numbers, view only
+    speed: slow
+    tests:
+      - tests/test_shop_entry_ui.py::test_an_order_is_placed_without_a_mouse
+      - tests/test_shop_entry_ui.py::test_mistakes_are_named_and_nothing_wrong_is_saved
+      - tests/test_shop_entry_ui.py::test_an_order_is_found_opened_and_edited_by_keyboard
+      - tests/test_shop_entry_ui.py::test_a_missing_number_is_entered_or_closed
+      - tests/test_shop_entry_ui.py::test_view_only_looks_but_has_no_form

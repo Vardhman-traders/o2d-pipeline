@@ -18,28 +18,12 @@ function localInput(iso) {
   return iso ? String(iso).replace(' ', 'T').slice(0, 16) : '';
 }
 
-// The same order form as the shop's, for a manager who does not work on the Shop screen.
-function openOrderAdd(options, onSaved) {
-  const sel = (key) => [['', '-- select --'], ...(options[key] || []).map((v) => [v, v])];
-  const d = new Date(), today = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
-  formDialog({
-    title: 'New order', submitLabel: 'Save order',
-    fields: [
-      { name: 'orderRcvdDate', label: 'Order date', type: 'date', value: today },
-      { name: 'orderVia', label: 'Order via', type: 'select', options: sel('channel'), value: '' },
-      { name: 'dcNo', label: 'DC / Inv No' },
-      { name: 'typeOfSubmission', label: 'Submission type', type: 'select', options: sel('submission_type'), value: '' },
-      { name: 'billSeries', label: 'Challan / Invoice tag (only for a type that can be either)', type: 'select',
-        options: [['', '-- none --'], ['challan', 'Challan'], ['invoice', 'Invoice']], value: '' },
-      { name: 'shippingLocation', label: 'Address' },
-      { name: 'detailedRemarks', label: 'Remarks' },
-    ],
-    onSubmit: async (v) => {
-      const r = await api('/o2d/orders', { method: 'POST', body: v });
-      if (!r.success) throw new Error(r.message);
-      onSaved({ kind: 'add', title: `Order ${v.dcNo} (Sl ${r.slNo}) was added`, lines: [`Order date: ${fmtDate(v.orderRcvdDate)}`] });
-    },
-  });
+// The shop's own order form (portal-entry.js), for a manager who does not work on the Shop screen.
+async function openOrderAdd(onSaved) {
+  let lists;
+  try { lists = await api('/o2d/order-form'); } catch (ex) { return VTShell.toast(ex.message); }
+  orderWindow('New order', { kind: 'new', id: 'so', lists, onSaved: (r, v) =>
+    onSaved({ kind: 'add', title: `Order ${v.dcNo} (Sl ${r.slNo}) was added`, lines: [`Order date: ${fmtDate(v.orderRcvdDate)}`] }) });
 }
 
 function openOrderEdit(row, options, onSaved) {
@@ -323,7 +307,7 @@ async function renderOrders(panel) {
   const photosBtn = h('button', { type: 'button', class: 'btn', id: 'photoCheckBtn', text: 'Photo check', title: 'Orders with a missing photo, or the same photo on different orders', onclick: () => openPhotoCheck(tools.range()) });
   // One way to add an order. Whoever has the Shop screen uses the New order button at the top (F8); only a manager without it gets one here.
   const addBtn = canManageOrders() && !VTShell.canOrder() ? h('button', { type: 'button', class: 'btn', id: 'addOrderBtn', text: 'New order',
-    onclick: () => openOrderAdd(options, (n) => { showNotice(n); run(); }) }) : null;
+    onclick: () => openOrderAdd((n) => { showNotice(n); run(); }) }) : null;
   panel.replaceChildren(notice, tools.applied, kpis, results);
   if (!panel.isConnected) return;
   S.toolsSlot.replaceChildren(...tools.nodes, find);

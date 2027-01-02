@@ -356,8 +356,11 @@ const closeWindows = () => document.querySelectorAll('dialog[open]').forEach((d)
 
 // ------------------------------------------------------------------ the address: /#dashboard/orders, /#setup/members, /#order/123
 // So Back works, a link can name a screen, and a refresh stays where you were.
+// /#o2d/shop/4425: the screen opens with that number already looked up.
+const wordOf = (word) => { try { return decodeURIComponent(word.join('/')); } catch { return ''; } };
 function readAddress() {
-  const [view, part] = location.hash.slice(1).split('/');
+  const [view, part, ...word] = location.hash.slice(1).split('/');
+  S.find = wordOf(word);
   S.openOrder = view === 'order' && /^\d+$/.test(part || '') ? Number(part) : null;
   if (S.openOrder) return;      // the order opens on top of the screen you are on
   S.view = MODULES[view] ? view : 'home';
@@ -367,7 +370,7 @@ function writeAddress() {
   const mod = MODULES[S.view];
   const hash = mod ? '#' + S.view + '/' + S[mod.stateKey] : '';
   if (location.hash === hash) return;
-  const replace = /^#(order\/|$)/.test(location.hash) && S.openOrder || location.hash === '#' + S.view;      // the same screen, written in full
+  const replace = /^#(order\/|$)/.test(location.hash) && S.openOrder || location.hash === '#' + S.view || location.hash.startsWith(hash + '/');      // the same screen, written in full
   history[replace ? 'replaceState' : 'pushState'](null, '', location.pathname + hash);
 }
 window.addEventListener('popstate', () => { if (S.user && S.go && document.querySelector('.shell')) { closeWindows(); readAddress(); S.go(S.view); } });
@@ -380,6 +383,8 @@ const DASHBOARD_PAGE_KEYS = ['dashboard_overview', 'dashboard_orders'];
 const hasO2dScreen = () => !!S.user && (S.user.o2d_views || []).length > 0;  // the server lists the O2D screens this person may open
 
 const MODULES = {
+  o2d: { title: 'O2D Portal', stateKey: 'o2dTab', inMenu: true,      // the order screens rebuilt so far (app/shell.py, O2D_NEW); the others are still on /sales/
+    sections: [['shop', 'Shop', (p) => renderShop(p), 'o2d_shop']] },
   dashboard: { title: 'Dashboard', stateKey: 'dashTab', inMenu: true,      // its screens are listed in the side menu, so it needs no row of tabs
    
     sections: [['overview', 'Overview', (p) => renderDashboard(p), 'dashboard_overview'],
@@ -458,10 +463,10 @@ async function showPortal() {
   };
   const draw = () => {
     stopTimer(); hideTip();
-    const modules = { dashboard: canAny(DASHBOARD_PAGE_KEYS), setup: admin };
+    const modules = { dashboard: canAny(DASHBOARD_PAGE_KEYS), o2d: sectionsOf(MODULES.o2d).length, setup: admin };
     if (!modules[S.view]) S.view = 'home';
     const main = h('main', { class: 'wrap' });
-    mount(h('div', { class: 'shell' }, VTShell.side(S.view, S.view === 'dashboard' ? '/#dashboard/' + firstPart('dashboard') : null), h('div', { class: 'page' }, topbar(), main)));
+    mount(h('div', { class: 'shell' }, VTShell.side(S.view, MODULES[S.view]?.inMenu ? `/#${S.view}/${firstPart(S.view)}` : null), h('div', { class: 'page' }, topbar(), main)));
     if (S.view === 'home') { writeAddress(); renderHome(main, links); } else renderModule(main, S.view);
     if (S.openOrder) { const n = S.openOrder; S.openOrder = null; openOrderDetail(n); }
   };
@@ -473,7 +478,8 @@ async function showPortal() {
 // Where the menu, the search and the shortcuts go: the portal shows its own screens itself, anything else is another page.
 function openHere(url) {
   if (url !== '/' && !url.startsWith('/#')) return false;
-  const [view, part] = url.slice(2).split('/');
+  const [view, part, ...word] = url.slice(2).split('/');
+  S.find = wordOf(word);
   closeWindows();
   if (view === 'order') { openOrderDetail(Number(part)); return true; }
   if (part) S[MODULES[view].stateKey] = part;

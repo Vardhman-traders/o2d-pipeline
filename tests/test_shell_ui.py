@@ -122,7 +122,7 @@ def test_home_shuts_its_list_shows_figures_and_what_is_left_to_redesign(boss, ba
     expect(boss.locator("#tileDashboard .tile-lock")).to_have_count(0)
     expect(boss.locator(".vs-item.vs-old")).to_have_count(7)
     boss.click("#revampBtn")
-    expect(boss.locator("dialog h2")).to_contain_text("Redesign so far: 3 of")
+    expect(boss.locator("dialog h2")).to_contain_text("Redesign so far: 4 of")
     boss.locator("dialog a.vs-rev", has_text="Weekly off").click()  # a locked screen still opens
     expect(boss).to_have_url(base_url + "#setup/schedule")
     expect(boss.locator(".module-tabs .vs-lock")).to_have_count(8)
@@ -235,16 +235,19 @@ def test_pages_not_rebuilt_yet_open_on_the_right_part(boss, base_url, words, pag
     expect(boss.locator(".vs-drawer .vs-item")).to_have_count(9)
     boss.keyboard.press("Escape")
     boss.keyboard.press("F8")  # and the same keys
-    expect(boss.locator("#shopSection")).to_be_visible(timeout=12000)
+    expect(boss.locator("#so_via")).to_be_focused(timeout=12000)
     boss.keyboard.press("Alt+1")
     expect(boss.locator(".home-head")).to_be_visible(timeout=8000)
 
 
 def test_half_typed_order_is_not_lost_to_a_shortcut(boss, base_url):
     boss.keyboard.press("F8")
-    box = boss.locator("#shopSection input[type=text]:visible:not([readonly]), #shopSection textarea:visible").first
+    box = boss.locator("#so_remarks")
     expect(box).to_be_visible(timeout=12000)
     box.fill("Some words")
+    boss.keyboard.press("F8")  # already there: what is typed stays
+    expect(boss.locator("#so_via")).to_be_focused()
+    expect(box).to_have_value("Some words")
     boss.keyboard.press("Alt+1")
     expect(boss.locator("#vsLeave")).to_be_visible()
     boss.keyboard.press("Escape")
@@ -379,6 +382,12 @@ def test_a_manager_without_the_shop_screen_gets_one_new_order_button_too(browser
     expect(page.locator("#newOrderBtn")).to_have_count(0)
     page.get_by_role("button", name="New order").click()  # strict: there is exactly one
     expect(page.locator("dialog h2")).to_have_text("New order")
+    dc = bill_no()
+    for words in ("ca", "chal", dc, "Rohini"):  # the shop's own form, in a window
+        page.keyboard.type(words)
+        page.keyboard.press("Enter")
+    page.keyboard.press("F2")
+    expect(page.locator("#actionSummary")).to_contain_text(f"Order {dc}", timeout=8000)
     assert not errors, errors
 
 

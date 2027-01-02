@@ -648,6 +648,7 @@ dialog.filter-box { width: min(820px, calc(100vw - 32px)); margin-top: 9vh; over
 .score-label { color: var(--dark); font-weight: 600; }
 .score .k-value { font-size: 30px; line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; }
 .score-note { display: flex; flex-wrap: wrap; gap: 0 14px; padding-top: 1px; color: var(--ink-2); font-size: 14.5px; }
+.score.k-archived .score-note { margin-top: auto; }      /* its link stays out of the middle, where a press means the card */
 .score-note button { position: relative; z-index: 1; padding: 2px 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
 .score-note button[aria-pressed="true"] { font-weight: 700; }
 .score-note .score-stage { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); }
@@ -692,4 +693,58 @@ dialog.filter-box { width: min(820px, calc(100vw - 32px)); margin-top: 9vh; over
   dialog.filter-box { max-height: 84vh; margin-top: auto; overflow: auto; }
   .filter-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .filter-grid .ms-panel { position: static; margin-top: 4px; }
+}
+
+/* ---------- order entry (portal-entry.js) and the Shop screen ---------- */
+.entry-card { padding: 14px 18px; margin-bottom: 18px; }
+.shop-h { font-size: 18px; font-weight: 700; }
+.entry-card > .shop-h { margin-bottom: 8px; }
+.entry-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 10px 14px; }
+.entry .field { margin: 0; grid-column: span 2; min-width: 0; }
+.entry .field.e4 { grid-column: span 4; }
+.entry .field[hidden] { display: none; }
+.entry:not(.with-bill) .entry-grid > .field:nth-child(3) { grid-column: span 6; }
+.entry .field label { font-size: 14px; color: var(--ink); }
+.need-star { color: var(--bad); }
+.entry input, .entry textarea { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--axis); border-radius: 8px; background: #fff; color: var(--ink); font: 400 16px/1.4 var(--font); }
+.entry textarea { display: block; resize: none; overflow: auto; }
+.entry input:focus, .entry textarea:focus { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 0; background: #f3f7ff; }
+.entry input:disabled { background: #eef1f4; color: var(--muted); }
+.entry-note { min-height: 19px; margin-top: 3px; color: var(--ink-2); font-size: 13.5px; line-height: 1.35; }
+#shopTable td { vertical-align: middle; }
+.entry-note:empty:not([role=status]) { min-height: 0; }
+.entry-note.bad { color: var(--bad); font-weight: 600; } .entry-note.warn { color: var(--warn); font-weight: 600; }
+.entry-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+.entry-foot .btn { min-height: 44px; }
+.entry-foot .btn.primary kbd { padding: 0 6px; border: 1px solid #8fb0f0; border-radius: 5px; background: var(--accent-dark); color: #fff; font: 600 13px/1.5 var(--font); }
+.entry-msg { flex: 1 1 200px; color: var(--bad); font-weight: 600; } .entry-msg.good { color: var(--good); }
+.entry-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-left: auto; color: var(--ink-2); font-size: 14px; }
+.entry-keys kbd { padding: 0 5px; border: 1px solid var(--axis); border-radius: 5px; background: #fff; color: var(--ink); font: 600 12.5px/1.5 var(--font); }
+.pick { position: relative; }
+.pick-list { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 100%; width: max-content; max-width: min(420px, 86vw); max-height: 300px; overflow: auto; padding: 5px; border: 1px solid var(--axis); border-radius: 9px; background: #fff; box-shadow: var(--shadow-md); }
+.pick-list [role=option] { padding: 8px 11px; border-radius: 6px; cursor: pointer; }
+.pick-list [role=option]:hover { background: #f0f4fa; }
+.pick-list [role=option].on { background: var(--accent); color: #fff; }
+dialog.entry-box { width: min(860px, calc(100vw - 32px)); overflow: visible; }
+dialog.entry-box > .actions { display: none; }
+.shop-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 18px; margin-bottom: 10px; }
+.order-results > .shop-h { margin-bottom: 10px; }
+.shop-views { display: flex; flex-wrap: wrap; gap: 6px; }
+.shop-views button { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 4px 13px; border: 1px solid var(--border); border-radius: 999px; background: #fff; cursor: pointer; }
+.shop-views button[aria-pressed=true] { border-color: var(--accent); background: var(--wash); color: var(--accent-dark); font-weight: 600; }
+.photo-n { margin-left: 8px; color: var(--ink-2); font-size: 13px; }
+tr.fresh td { background: #e6f5ed; }
+.module-tools input[type=date] { flex: 0 1 150px; width: 150px; border: 1px solid var(--axis); border-radius: 8px; background: #fff; padding-inline: 10px; }
+.count-dot { min-width: 22px; padding: 1px 7px; border-radius: 999px; background: var(--bad); color: #fff; font-size: 13px; text-align: center; } .count-dot.none { background: #ddf2e7; color: var(--good); }
+.facts { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 7px 14px; margin: 0; } .facts dt { color: var(--ink-2); } .facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; white-space: pre-line; }
+.gap-h { margin: 16px 0 6px; font-size: 17px; } #missingBody > .gap-h:first-child { margin-top: 0; }
+.gap { padding: 10px 0; border-top: 1px solid var(--grid); } .gap h3 { font-size: 15px; } .gap h3 .note { font-weight: 400; }
+.gap-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-top: 7px; } .gap-row .linklike { flex: none; padding-top: 6px; }
+.gap-nums { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .gap-n { font-weight: 600; }
+@media (max-width: 1100px) { .entry-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); } .entry .field, .entry .field.e4, .entry:not(.with-bill) .entry-grid > .field:nth-child(3) { grid-column: span 3; } }
+@media (max-width: 760px) {
+  .entry-card { padding: 12px 14px; }
+  .entry .field.e4, .entry:not(.with-bill) .entry-grid > .field:nth-child(3) { grid-column: 1 / -1; }
+  .entry-foot .btn.primary { flex: 1 1 100%; } .entry-keys { display: none; }
+  dialog.entry-box { max-height: 92vh; overflow: auto; }
 }
