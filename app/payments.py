@@ -229,6 +229,90 @@ def transactions(company: str = Query(default=""), date_from: str = Query(defaul
     return {"ok": True, "version": "render", "rows": [_row(r, today) for r in rows], "rawCount": total, "truncated": len(rows) >= LIST_LIMIT}
 
 
+def _sums(cur, where: list[str], params: list) -> dict:
+    """What the payment entries picked by `where` add up to."""
+    sign = "CASE WHEN tt.direction = 'in' THEN 1 ELSE -1 END"
+    cur.execute(f"""
+        SELECT
+          COALESCE(SUM(CASE WHEN m.is_cash THEN {sign} * t.amount END), 0) AS cash_in_hand,
+          COALESCE(SUM(CASE WHEN NOT m.is_cash AND NOT from_o2d AND NOT from_decor THEN {sign} * t.amount END), 0) AS bank_balance,   -- only what was entered on this dashboard
+          COALESCE(SUM(CASE WHEN tt.counts_as_received AND m.is_cash AND NOT from_o2d THEN t.amount END), 0) AS received,
+          COALESCE(SUM(CASE WHEN tt.counts_as_paid AND m.is_cash AND NOT from_o2d THEN t.amount END), 0) AS paid,
+          COALESCE(SUM(CASE WHEN from_o2d AND m.is_cash THEN tt.sales_effect * t.amount END), 0) AS cash_sales,
+          COALESCE(SUM(CASE WHEN from_o2d AND NOT m.is_cash THEN tt.sales_effect * t.amount END), 0) AS bank_sales
+        FROM (SELECT t.*, {FROM_O2D} AS from_o2d, {FROM_DECOR} AS from_decor
+              FROM fact_payment_txn t) t
+        JOIN dim_date d ON d.date_key = t.txn_date_key JOIN dim_txn_type tt ON tt.txn_type_key = t.txn_type_key
+        JOIN dim_company c ON c.company_key = t.company_key JOIN dim_payment_mode m ON m.mode_key = t.mode_key
+        WHERE {' AND '.join(where)}""", params)
+    return cur.fetchone()
+
+
+def _moved(cur, company: str = "") -> dict:
+    """What the entries that were moved out to the archive and deleted here
+    (app/vault_delete.py) still add to the balances."""
+    cur.execute("SELECT max(up_to) AS up_to, COALESCE(sum(cash), 0) AS cash_in_hand, "
+                "COALESCE(sum(bank_typed), 0) AS bank_balance, "
+                "COALESCE(sum(received), 0) AS received, COALESCE(sum(paid), 0) AS paid, "
+                "COALESCE(sum(cash_sales), 0) AS cash_sales, "
+                "COALESCE(sum(bank_sales), 0) AS bank_sales FROM vault_moved_money m "
+                "JOIN dim_company c ON c.company_key = m.company_key WHERE %s OR c.company_name = %s", (not company or company == "All Companies", company))
+    return cur.fetchone()
+
+
+def balances(cur) -> dict:
+    """Cash in hand and bank right now: what the Payments screen shows the admin with no filter."""
+    s, old = _sums(cur, ["t.status = 'Approved'"], []), _moved(cur)
+    return {"cash": float(s["cash_in_hand"] + old["cash_in_hand"]),
+            "bank": float(s["bank_balance"] + old["bank_balance"])}
+
+
+def pending(cur) -> dict:
+    """Entries waiting for approval: how many, and how much."""
+    cur.execute("SELECT count(*) AS n, COALESCE(sum(amount), 0) AS amount "
+                "FROM fact_payment_txn WHERE status = 'Pending'")
+    r = cur.fetchone()
+    return {"count": r["n"], "amount": float(r["amount"])}
+
+
+def _flow_rows(cur, date_from: date, date_to: date, by: str = "") -> list[dict]:
+    """The approved money of these dates by where it came from or went, cash and bank together.
+    `by` = "d.full_date" gives it day by day.
+    Each entry is counted once. Moving money between cash and bank (a deposit, a withdrawal) is neither in nor out."""
+    cur.execute(f"""
+        SELECT {by + " AS day," if by else ""}
+               COALESCE(SUM(t.amount * tt.sales_effect) FILTER (WHERE t.from_o2d), 0) AS orders,
+               COALESCE(SUM(t.amount) FILTER (WHERE t.from_decor AND tt.direction = 'in'), 0) AS decor,
+               COALESCE(SUM(t.amount * tt.sales_effect) FILTER (WHERE typed), 0) AS sales,
+               COALESCE(SUM(t.amount) FILTER (WHERE typed AND tt.sales_effect = 0 AND tt.counts_as_received), 0) AS received,
+               COALESCE(SUM(t.amount) FILTER (WHERE typed AND tt.sales_effect = 0 AND tt.counts_as_paid), 0) AS paid,
+               COALESCE(SUM(t.amount) FILTER (WHERE t.from_decor AND tt.direction = 'out'), 0) AS decor_paid
+        FROM (SELECT p.*, NOT (p.from_o2d OR p.from_decor) AS typed
+              FROM (SELECT t.*, {FROM_O2D} AS from_o2d, {FROM_DECOR} AS from_decor FROM fact_payment_txn t) p) t
+        JOIN dim_date d ON d.date_key = t.txn_date_key JOIN dim_txn_type tt ON tt.txn_type_key = t.txn_type_key
+        WHERE t.status = 'Approved' AND d.full_date BETWEEN %s AND %s {"GROUP BY " + by if by else ""}""",
+                (date_from, date_to))
+    out = []
+    for r in cur.fetchall():
+        s = {k: float(v) for k, v in r.items() if k != "day"}
+        out.append({**s, "day": r.get("day"), "in": s["orders"] + s["decor"] + s["sales"] + s["received"],
+                    "out": s["paid"] + s["decor_paid"]})
+    return out
+
+
+def flow(cur, date_from: date, date_to: date) -> dict:
+    """Where the money of these dates came from and where it went."""
+    s = _flow_rows(cur, date_from, date_to)[0]
+    s.pop("day")
+    up_to = _moved(cur)["up_to"]
+    return {**s, "older_moved_out": up_to is not None and date_from <= up_to}
+
+
+def flow_by_day(cur, date_from: date, date_to: date) -> dict[date, dict]:
+    """The same money, day by day: {day: {"in", "out"}}."""
+    return {r["day"]: {"in": r["in"], "out": r["out"]} for r in _flow_rows(cur, date_from, date_to, "d.full_date")}
+
+
 @router.get("/dashboard")
 def dashboard(company: str = Query(default=""), date_from: str = Query(default=""), date_to: str = Query(default=""),
               user=Depends(ANY)):
@@ -246,28 +330,10 @@ def dashboard(company: str = Query(default=""), date_from: str = Query(default="
             where.append("d.full_date >= %s"); params.append(df)
         if dt:
             where.append("d.full_date <= %s"); params.append(dt)
-    sign = "CASE WHEN tt.direction = 'in' THEN 1 ELSE -1 END"
     with db.cursor() as cur:
-        cur.execute(f"""
-            SELECT
-              COALESCE(SUM(CASE WHEN m.is_cash THEN {sign} * t.amount END), 0) AS cash_in_hand,
-              COALESCE(SUM(CASE WHEN NOT m.is_cash AND NOT from_o2d AND NOT from_decor THEN {sign} * t.amount END), 0) AS bank_balance,   -- only what was entered on this dashboard
-              COALESCE(SUM(CASE WHEN tt.counts_as_received AND m.is_cash AND NOT from_o2d THEN t.amount END), 0) AS received,
-              COALESCE(SUM(CASE WHEN tt.counts_as_paid AND m.is_cash AND NOT from_o2d THEN t.amount END), 0) AS paid,
-              COALESCE(SUM(CASE WHEN from_o2d AND m.is_cash THEN tt.sales_effect * t.amount END), 0) AS cash_sales,
-              COALESCE(SUM(CASE WHEN from_o2d AND NOT m.is_cash THEN tt.sales_effect * t.amount END), 0) AS bank_sales
-            FROM (SELECT t.*, {FROM_O2D} AS from_o2d, {FROM_DECOR} AS from_decor
-                  FROM fact_payment_txn t) t
-            JOIN dim_date d ON d.date_key = t.txn_date_key JOIN dim_txn_type tt ON tt.txn_type_key = t.txn_type_key
-            JOIN dim_company c ON c.company_key = t.company_key JOIN dim_payment_mode m ON m.mode_key = t.mode_key
-            WHERE {' AND '.join(where)}""", params)
-        s = cur.fetchone()
+        s = _sums(cur, where, params)
         # entries that were moved out to the archive and deleted here (app/vault_delete.py) still count in the balances
-        cur.execute("SELECT max(up_to) AS up_to, COALESCE(sum(cash), 0) AS cash_in_hand, COALESCE(sum(bank_typed), 0) AS bank_balance, "
-                    "COALESCE(sum(received), 0) AS received, COALESCE(sum(paid), 0) AS paid, COALESCE(sum(cash_sales), 0) AS cash_sales, "
-                    "COALESCE(sum(bank_sales), 0) AS bank_sales FROM vault_moved_money m JOIN dim_company c ON c.company_key = m.company_key "
-                    "WHERE %s OR c.company_name = %s", (not company or company == "All Companies", company))
-        old = cur.fetchone()
+        old = _moved(cur, company)
         whole = not scoped_today and not df and (not dt or old["up_to"] is None or dt >= old["up_to"])
         if whole:
             s = {k: s[k] + old[k] for k in s}

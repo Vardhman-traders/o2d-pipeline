@@ -9,6 +9,7 @@ How it works:
   - photos go to private storage with short-lived links.
 """
 import re
+from datetime import date
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -257,3 +258,27 @@ def upload_photo(site: str, body: UploadIn, user=Depends(ANY)):
     except HTTPException as e:
         return {"success": False, "message": e.detail}
     return {"success": True, "url": f"vtfile:{key}"}
+
+
+# ------------------------------------------------------------------ figures for Home and the Overview
+def purchase_figures(cur, since: date, to: date | None = None) -> list[dict]:
+    """Purchases from `since` (up to `to`), one row per site.
+    An entry with no receiving date counts on the day it was typed."""
+    cur.execute("""SELECT s.site_name, s.site_slug, COUNT(*) AS n, COALESCE(SUM(e.invoice_amount), 0) AS amt,
+                          COUNT(*) FILTER (WHERE e.invoice_no IS NULL OR e.invoice_amount IS NULL) AS incomplete
+                   FROM fact_purchase_entry e JOIN dim_purchase_site s ON s.site_key = e.site_key
+                   LEFT JOIN dim_date md ON md.date_key = e.material_received_date_key
+                   WHERE COALESCE(md.full_date, (e.created_at AT TIME ZONE 'Asia/Kolkata')::date) BETWEEN %s AND %s
+                   GROUP BY s.site_name, s.site_slug ORDER BY 1""", (since, to or date.max))
+    return [{"site": r["site_name"], "slug": r["site_slug"], "entries": r["n"], "amount": float(r["amt"]),
+             "incomplete": r["incomplete"]} for r in cur.fetchall()]
+
+
+def top_vendors(cur, since: date, to: date, limit: int = 6) -> list[dict]:
+    """The vendors most was bought from between these dates, by value."""
+    cur.execute("""SELECT p.party_name AS vendor, COUNT(*) AS entries, COALESCE(SUM(e.invoice_amount), 0) AS amount
+                   FROM fact_purchase_entry e JOIN dim_party p ON p.party_key = e.vendor_party_key
+                   LEFT JOIN dim_date md ON md.date_key = e.material_received_date_key
+                   WHERE COALESCE(md.full_date, (e.created_at AT TIME ZONE 'Asia/Kolkata')::date) BETWEEN %s AND %s
+                   GROUP BY p.party_name ORDER BY amount DESC, vendor LIMIT %s""", (since, to, limit))
+    return [{**r, "amount": float(r["amount"])} for r in cur.fetchall()]

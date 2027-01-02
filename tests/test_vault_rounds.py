@@ -60,8 +60,8 @@ def figures(dv) -> dict:
     out["payments"] = {k: round(d[k], 2) for k in ("cashInHand", "bankBalance", "totalReceived", "totalPaid", "cashSales", "bankSales")}
     d = dv.client.get("/payments/dashboard?company=VT", headers=dv.h).json()
     out["payments VT"] = {k: round(d[k], 2) for k in ("cashInHand", "bankBalance", "cashSales")}
-    k = dv.client.get("/admin/module-kpis", headers=dv.h).json()["payments"]
-    out["overview"] = (round(k["cashInHand"], 2), round(k["bankBalance"], 2))
+    k = dv.client.get("/admin/dashboard", headers=dv.h).json()["money"]["now"]
+    out["overview"] = (round(k["cash"], 2), round(k["bank"], 2))
     out["expenses"] = {a: b["balance"] for a, b in expenses.balances(cur).items()}
     out["decor"] = (decor._paid_map(cur), decor._spent_map(cur))
     who = {"admin": True, "all": True, "me": "x"}

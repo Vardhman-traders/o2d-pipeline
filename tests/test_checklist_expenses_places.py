@@ -180,6 +180,9 @@ def test_regular_expenses_balance_roles_and_void(client, db_conn, days, seed):
     nobody, _ = user(client, db_conn, "purchase_godown")
     grant(db_conn, clerk_name, "pay_expense")
     grant(db_conn, boss_name, "pay_expense_manage")
+    with db_conn.cursor() as cur:      # the balances below count every entry: start from none, whatever ran before
+        cur.execute("DELETE FROM fact_expense_entry")
+    db_conn.commit()
     assert client.get("/payments/expenses/bootstrap", headers=nobody).status_code == 403
 
     # a person holding only the expenses page opens the Payments screen (lists), but never the transaction entries

@@ -1,4 +1,5 @@
 """Small helpers every module shares. A rule that two modules need lives here once."""
+import re
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -73,3 +74,10 @@ def lookup_key(cur, table: str, key: str, name_col: str, name: str | None) -> in
     cur.execute(f'SELECT "{key}" AS k FROM "{table}" WHERE lower(btrim("{name_col}")) = lower(btrim(%s))', (name,))
     row = cur.fetchone()
     return row["k"] if row else None
+
+
+def inr(v) -> str:
+    """A whole number the Indian way: 1234567 -> 12,34,567 (no currency sign)."""
+    n = round(float(v))
+    head, tail = str(abs(n))[:-3], str(abs(n))[-3:]
+    return ("-" if n < 0 else "") + (re.sub(r"(?<=\d)(?=(\d\d)+$)", ",", head) + "," if head else "") + tail

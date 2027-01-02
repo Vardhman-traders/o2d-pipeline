@@ -50,6 +50,7 @@ MENU: list[dict] = [
         "icon": "chart",
         "note": "Sales and orders at a glance",
         "url": "/#dashboard",
+        "sub": True,  # its screens are listed under it in the side menu, so the page needs no tabs
         "screens": [
             ("Overview", "/#dashboard/overview", ("dashboard_overview",)),
             ("All orders", "/#dashboard/orders", ("dashboard_orders",)),
@@ -200,6 +201,7 @@ def menu_for(user) -> list[dict]:
                     "note": m["note"],
                     "url": src["url"],
                     "screens": screens,
+                    "sub": m.get("sub", False),
                     "locked": any(s["locked"] for s in screens) if screens else admin and src["url"] not in REDESIGNED,
                 }
             )
@@ -317,7 +319,7 @@ def _fig_o2d(user, held) -> list[dict]:
 def _fig_purchase(user, held) -> list[dict]:
     site = purchase._dashboard(user)  # "admin" = every site
     with db.cursor() as cur:
-        rows = module_admin.purchase_figures(cur, mc.today_ist().replace(day=1))
+        rows = purchase.purchase_figures(cur, mc.today_ist().replace(day=1))
     rows = [r for r in rows if site in ("admin", r["slug"])]
     return [
         _fig("Month's entries", sum(r["entries"] for r in rows)),
@@ -336,7 +338,7 @@ def _fig_payments(user, held) -> list[dict]:
 def _fig_delegation(user, held) -> list[dict]:
     if "deleg_manage" in held:
         with db.cursor() as cur:
-            t = module_admin.task_figures(cur, mc.today_ist())
+            t = delegation.task_figures(cur, mc.today_ist())
         return [_fig("Open tasks", t["open_n"]), _fig("Overdue", t["overdue"], alert=t["overdue"] > 0)]
     if "deleg_mine" in held:
         mine = "SELECT count(*) AS n FROM fact_task WHERE status = 'Pending' AND staff_user_key = %s"

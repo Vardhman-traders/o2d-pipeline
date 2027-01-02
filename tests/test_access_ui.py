@@ -30,6 +30,7 @@ def test_no_access_request_approval_and_order_timeline(base_url, migrated_db_url
     with conn, conn.cursor() as cur:
         cur.execute("INSERT INTO dim_user (username, password_hash, role, display_name, must_change_password) "
                     "VALUES (%s, %s, 'cartage', %s, false)", (cash, auth.hash_password(PW), f"Cash {u}"))
+        cur.execute("DELETE FROM page_access WHERE role = 'cartage'")  # left by other tests
     conn.close()
     errors: list[str] = []
 
@@ -67,8 +68,9 @@ def test_no_access_request_approval_and_order_timeline(base_url, migrated_db_url
         expect(person.locator("#tileDashboard")).to_be_visible(timeout=8000)
         expect(person.locator("#tileSetup")).to_have_count(0)
         person.click("#tileDashboard")
-        expect(person.locator(".module-tabs .subtab")).to_have_text(["Overview"])
-        expect(person.locator("#archiveNote")).to_be_visible(timeout=8000)
+        expect(person.locator(".report .ov-title")).to_be_visible(timeout=8000)
+        expect(person.locator(".vs-sub", has_text="All orders")).to_have_count(0)
+        expect(person.locator("#ovAllOpen")).to_have_count(0)        # no way into the list they were not given
 
         # ---- order details popup with the timeline (admin)
         login = boss.request.post(base_url + "auth/login", data={"username": "ui_admin", "password": PW})
@@ -79,7 +81,7 @@ def test_no_access_request_approval_and_order_timeline(base_url, migrated_db_url
         assert made.json()["success"], made.text()
         boss.click("#homeBtn")
         boss.click("#tileDashboard")
-        boss.locator(".module-tabs .subtab", has_text="All orders").click()
+        boss.locator(".vs-sub", has_text="All orders").click()
         boss.fill("#f_sl", dc)
         row = boss.locator("#ordersTable tbody tr", has_text=dc)
         expect(row).to_have_count(1, timeout=8000)

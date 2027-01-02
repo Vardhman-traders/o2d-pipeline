@@ -67,10 +67,12 @@ def base_url(migrated_db_url):
 
 
 def _section(page, module, name):
-    """Home tile -> module -> sub-tab (the admin area is Home > Dashboard | Setup)."""
+    """Home tile -> module -> its screen: Dashboard lists them in the side menu, Setup in a row of tabs."""
     if page.locator("#homeBtn").count():
         page.click("#homeBtn")
     page.click("#tileDashboard" if module == "Dashboard" else "#tileSetup")
+    if module == "Dashboard":
+        return page.locator(".vs-sub", has_text=name).click()
     page.locator(".module-tabs .subtab", has_text=re.compile(rf"^{name}( \(\d+\))?$")).click()
 
 
@@ -119,8 +121,10 @@ def test_admin_filters_bulk_upload_and_undo(base_url, tmp_path):
         expect(page.locator("#ordersTable")).to_contain_text(f"UI-{u}-1", timeout=8000)
         expect(page.locator("#ordersTable tbody tr")).to_have_count(2)
         channel_filter = page.locator(".multiselect", has=page.locator("button", has_text="Order via"))
+        expect(channel_filter).to_be_hidden()                       # the filters take no space until they are wanted
+        page.click("#f_filter")
         channel_filter.locator("button.multiselect-btn").click()
-        channel_filter.get_by_label("Call").check()
+        channel_filter.get_by_label("Call", exact=True).check()
         expect(page.locator("#ordersTable tbody tr")).to_have_count(1, timeout=8000)
         # the list stays open so several values can be ticked; Done (or a click outside) closes it
         expect(channel_filter.locator(".ms-panel")).to_be_visible()
@@ -130,11 +134,14 @@ def test_admin_filters_bulk_upload_and_undo(base_url, tmp_path):
         expect(channel_filter.locator("button.multiselect-btn")).to_contain_text("2 selected")
         channel_filter.get_by_role("button", name="Done").click()
         expect(channel_filter.locator(".ms-panel")).to_be_hidden()
-        # Find button filters the table (both channels still ticked); Clear brings the rest back
+        page.click("#f_filter")  # shut again, the button still says that something is filtered
+        expect(page.locator("#f_filter")).to_have_text("Filters (1)")
+        # the search box filters the table (both channels still ticked); emptied, it brings the rest back
         page.fill("#f_sl", f"UI-{u}-2")
-        page.click("#f_find")
+        page.press("#f_sl", "Enter")
         expect(page.locator("#ordersTable tbody tr")).to_have_count(1, timeout=8000)
-        page.click("#f_clearfind")
+        page.fill("#f_sl", "")
+        page.press("#f_sl", "Enter")
         # header sorting: click once = sorted, click again = reversed
         sort_btn = page.locator("#ordersTable thead .sort-btn[data-sort=channel]")
         sort_btn.click()
@@ -143,15 +150,17 @@ def test_admin_filters_bulk_upload_and_undo(base_url, tmp_path):
         expect(sort_btn.locator(".sort-arrow")).to_have_text("▼", timeout=8000)
         # sticky: after scrolling, the filter panel and the table header stay in view
         page.fill("#f_sl", f"UI-{u}")
-        page.click("#f_find")
-        page.set_viewport_size({"width": 1280, "height": 380})   # short window so the page must scroll
+        page.press("#f_sl", "Enter")
+        expect(page.locator("#ordersTable tbody tr")).to_have_count(2, timeout=8000)
+        page.set_viewport_size({"width": 1280, "height": 300})   # short window so the page must scroll
         page.evaluate("window.scrollTo(0, 100000)")
         assert page.evaluate("scrollY") > 0
-        assert 100 < page.locator("#orderFilters").bounding_box()["y"] < 140  # pinned under the tab row
+        # the one line on top is pinned under the search bar
+        assert 50 < page.locator(".module-head").bounding_box()["y"] < 80
         head_y = page.locator("#ordersTable thead th").first.bounding_box()["y"]
-        assert head_y < 330, head_y  # header pinned under the filters
+        assert head_y < 135, head_y  # header pinned right under it: one line, not a block
         # nothing scrolls over the pinned panels: what is on top of them is the panel itself
-        for sel in (".module-head", "#orderFilters"):
+        for sel in (".module-head",):
             box = page.locator(sel).first.bounding_box()
             hit = page.evaluate("([x, y, sel]) => !!document.elementFromPoint(x, y).closest(sel)",
                                 [box["x"] + 20, box["y"] + box["height"] / 2, sel])
@@ -257,34 +266,42 @@ def test_admin_home_screen_and_navigation(base_url):
 
         # Dashboard module: the overview and the full order list
         page.click("#tileDashboard")
-        expect(page.locator(".module-tabs .subtab")).to_have_text(["Overview", "All orders"])
-        # overview: dropdown-style filters under a "Filter by" label, a From/To period, and the archive note
-        expect(page.locator(".filter-label", has_text="Filter by")).to_be_visible(timeout=8000)
+        expect(page.locator(".vs-sub")).to_have_text(["Overview", "All orders"])  # in the side menu, no tabs
+        expect(page.locator(".module-tabs")).to_have_count(0)
+        expect(page.locator(".report .ov-title")).not_to_be_empty(timeout=8000)
+        assert page.locator(".report").bounding_box()["y"] < 160      # the report starts near the top
+        # the period and the filters are on one line; dates and filter boxes appear when asked for
+        expect(page.locator("#dash_period")).to_have_value("30")
+        expect(page.locator("#dash_from")).to_be_hidden()
+        page.click("#dash_filter")
+        expect(page.locator("#dash_filters .multiselect")).to_have_count(11)
         expect(page.locator(".multiselect-btn .ms-caret").first).to_be_visible()
-        expect(page.locator("#dash_from")).to_be_visible()
+        page.click("#dash_filter")
+        page.select_option("#dash_period", "custom")
         expect(page.locator("#dash_to")).to_be_visible()
-        expect(page.locator("#archiveNote")).to_contain_text("Archived orders are not included")
-        expect(page.locator("#archiveNote")).to_contain_text("7 days")
         # a reversed range is refused with a message instead of querying
         page.fill("#dash_from", "2999-01-01")
         expect(page.locator("#dash_range_msg")).to_contain_text("must be on or before")
-        page.click("#dash_reset")
+        page.select_option("#dash_period", "30")
         expect(page.locator("#dash_range_msg")).to_have_text("")
         # Download Excel sits top-right of the tab row, and the big page title is gone
         expect(page.locator("#moduleActions")).to_contain_text("Download Excel")
-        expect(page.locator(".module-title")).to_have_count(0)
-        page.locator(".module-tabs .subtab", has_text="All orders").click()
+        expect(page.locator(".screen-title")).to_have_text("Overview")
+        page.locator(".vs-sub", has_text="All orders").click()
+        expect(page.locator(".screen-title")).to_have_text("All orders")
         expect(page.locator("#orderCount")).to_be_visible(timeout=8000)
-        # All orders: same Period / Filter by layout, export in the same top-right spot
-        expect(page.locator(".filter-label", has_text="Period")).to_be_visible()
-        expect(page.locator(".filter-label", has_text="Filter by")).to_be_visible()
+        # All orders: the same line, export in the same top-right spot
         expect(page.locator("#f_sl")).to_be_visible()
-        expect(page.locator("#f_from")).not_to_have_value("")  # defaults to the last 30 days, like the Overview
+        expect(page.locator("#f_period")).to_have_value("30")  # defaults to the last 30 days, like the Overview
         expect(page.locator("#moduleActions #exportBtn")).to_be_visible()
-        expect(page.locator("#orderKpis")).to_contain_text("Total orders", timeout=8000)   # high-level counts on top
+        expect(page.locator("#orderKpis")).to_contain_text("All orders", timeout=8000)   # high-level counts on top
         expect(page.locator("#orderKpis")).to_contain_text("Archived")
-        page.click("#f_last30")
-        expect(page.locator("#f_from")).not_to_have_value("")
+        page.fill("#f_sl", "no-such-order")
+        expect(page.locator("#orderCount")).to_have_text("No orders match these filters.", timeout=8000)
+        expect(page.locator("main")).not_to_contain_text("null")
+        page.click("#photoCheckBtn")
+        expect(page.locator("dialog #photoCheckBody")).to_contain_text("Orders dated", timeout=8000)
+        page.keyboard.press("Escape")
 
         # Setup module: members, import, reconciliation and the rest; no activity log
         page.click("#homeBtn")

@@ -5,14 +5,13 @@
   - the KPI blocks the admin overview shows for each module.
 """
 import re
-from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from psycopg2 import errors as pgerr
 from pydantic import BaseModel, ConfigDict
 
-from . import access, config, db, modcommon as mc
+from . import config, db, modcommon as mc
 from .admin import ADMIN, audit
 from .reconcile import _references
 
@@ -423,87 +422,3 @@ def put_setting(body: SettingIn, admin=Depends(ADMIN)):
     with db.cursor() as cur:
         audit(cur, admin, "module.setting", body.key, {"value": body.value})
     return {"ok": True}
-
-
-# ------------------------------------------------------------------ KPIs for the admin overview
-def _month_start(today: date) -> date:
-    return today.replace(day=1)
-
-
-def task_figures(cur, today: date) -> dict:
-    """Delegation in numbers, everybody's tasks together (done30 and on_time30: the last 30 days)."""
-    d30 = today - timedelta(days=29)
-    cur.execute("""SELECT COUNT(*) FILTER (WHERE t.status = 'Pending') AS open_n,
-                          COUNT(*) FILTER (WHERE t.status = 'Pending' AND dd.full_date < %s) AS overdue,
-                          COUNT(*) FILTER (WHERE t.status = 'Pending' AND dd.full_date = %s) AS due_today,
-                          COUNT(*) FILTER (WHERE t.status = 'Completed By Staff') AS review,
-                          COUNT(*) FILTER (WHERE t.score IS NOT NULL AND cd.full_date >= %s) AS done30,
-                          COUNT(*) FILTER (WHERE t.score > 0 AND cd.full_date >= %s) AS on_time30
-                   FROM fact_task t JOIN dim_date dd ON dd.date_key = t.due_date_key
-                   LEFT JOIN dim_date cd ON cd.date_key = t.completed_date_key""", (today, today, d30, d30))
-    return cur.fetchone()
-
-
-def purchase_figures(cur, ms: date) -> list[dict]:
-    """Purchases since the 1st of the month (ms), one row per site."""
-    cur.execute("""SELECT s.site_name, s.site_slug, COUNT(*) AS n, COALESCE(SUM(e.invoice_amount), 0) AS amt,
-                          COUNT(*) FILTER (WHERE e.invoice_no IS NULL OR e.invoice_amount IS NULL) AS incomplete
-                   FROM fact_purchase_entry e JOIN dim_purchase_site s ON s.site_key = e.site_key
-                   LEFT JOIN dim_date md ON md.date_key = e.material_received_date_key
-                   WHERE md.full_date >= %s OR e.material_received_date_key IS NULL AND e.created_at >= %s
-                   GROUP BY s.site_name, s.site_slug ORDER BY 1""", (ms, ms))
-    return [{"site": r["site_name"], "slug": r["site_slug"], "entries": r["n"], "amount": float(r["amt"]),
-             "incomplete": r["incomplete"]} for r in cur.fetchall()]
-
-
-@router.get("/module-kpis")
-def module_kpis(viewer=Depends(access.require_page("dashboard_overview"))):
-    """One block per module. Nothing here is computed from a role name or a typed-in company: it all follows the lists."""
-    today = mc.today_ist()
-    ms, d30 = _month_start(today), today - timedelta(days=29)
-    out: dict[str, Any] = {}
-    with db.cursor() as cur:
-        sign = "CASE WHEN tt.direction = 'in' THEN 1 ELSE -1 END"
-        cur.execute(f"""
-            SELECT COALESCE(SUM(CASE WHEN m.is_cash AND t.status = 'Approved' THEN {sign} * t.amount END), 0) AS cash,
-                   COALESCE(SUM(CASE WHEN NOT m.is_cash AND tt.affects_bank AND t.status = 'Approved' THEN {sign} * t.amount END), 0) AS bank,
-                   COALESCE(SUM(CASE WHEN t.status = 'Approved' AND tt.counts_as_received AND d.full_date >= %s THEN t.amount END), 0) AS received,
-                   COALESCE(SUM(CASE WHEN t.status = 'Approved' AND tt.counts_as_paid AND d.full_date >= %s THEN t.amount END), 0) AS paid,
-                   COALESCE(SUM(CASE WHEN t.status = 'Approved' AND c.is_sales_company AND m.is_cash AND d.full_date >= %s
-                                     THEN tt.sales_effect * t.amount END), 0) AS cash_sales,
-                   COUNT(*) FILTER (WHERE t.status = 'Pending') AS pending_n,
-                   COALESCE(SUM(t.amount) FILTER (WHERE t.status = 'Pending'), 0) AS pending_amt,
-                   COUNT(*) FILTER (WHERE d.full_date = %s) AS today_n
-            FROM fact_payment_txn t JOIN dim_date d ON d.date_key = t.txn_date_key
-            JOIN dim_txn_type tt ON tt.txn_type_key = t.txn_type_key JOIN dim_company c ON c.company_key = t.company_key
-            JOIN dim_payment_mode m ON m.mode_key = t.mode_key""", (ms, ms, ms, today))
-        p = cur.fetchone()
-        cur.execute("SELECT COALESCE(sum(cash), 0) AS cash, COALESCE(sum(bank_all), 0) AS bank FROM vault_moved_money")     # moved to the archive, still counts
-        old = cur.fetchone()
-        p = {**p, "cash": p["cash"] + old["cash"], "bank": p["bank"] + old["bank"]}
-        cur.execute("""SELECT c.company_name AS name, COALESCE(SUM(CASE WHEN tt.direction = 'in' THEN t.amount ELSE -t.amount END), 0) AS net
-                       FROM fact_payment_txn t JOIN dim_date d ON d.date_key = t.txn_date_key
-                       JOIN dim_txn_type tt ON tt.txn_type_key = t.txn_type_key JOIN dim_company c ON c.company_key = t.company_key
-                       WHERE t.status = 'Approved' AND d.full_date >= %s GROUP BY c.company_name ORDER BY abs(SUM(CASE WHEN tt.direction = 'in'
-                       THEN t.amount ELSE -t.amount END)) DESC LIMIT 5""", (ms,))
-        by_company = [{"name": r["name"], "net": float(r["net"])} for r in cur.fetchall()]
-        out["payments"] = {"cashInHand": float(p["cash"]), "bankBalance": float(p["bank"]), "monthReceived": float(p["received"]),
-                           "monthPaid": float(p["paid"]), "monthCashSales": float(p["cash_sales"]), "pendingCount": p["pending_n"],
-                           "pendingAmount": float(p["pending_amt"]), "entriesToday": p["today_n"], "monthNetByCompany": by_company}
-
-        t = task_figures(cur, today)
-        from .delegation import scoreboard_rows
-        top = scoreboard_rows(cur)[:3]
-        out["delegation"] = {"openTasks": t["open_n"], "overdue": t["overdue"], "dueToday": t["due_today"], "awaitingReview": t["review"],
-                             "completed30": t["done30"], "onTimeRate30": round(100 * t["on_time30"] / t["done30"], 1) if t["done30"] else None,
-                             "top": [{"name": r["name"], "score": r["totalScore"]} for r in top]}
-
-        sites = purchase_figures(cur, ms)
-        cur.execute("""SELECT p.party_name AS vendor, SUM(e.invoice_amount) AS amt, COUNT(*) AS n FROM fact_purchase_entry e
-                       JOIN dim_party p ON p.party_key = e.vendor_party_key JOIN dim_date md ON md.date_key = e.material_received_date_key
-                       WHERE md.full_date >= %s AND e.invoice_amount IS NOT NULL GROUP BY p.party_name ORDER BY amt DESC LIMIT 5""", (d30,))
-        out["purchase"] = {"sites": sites, "monthEntries": sum(s["entries"] for s in sites), "monthAmount": sum(s["amount"] for s in sites),
-                           "monthIncomplete": sum(s["incomplete"] for s in sites),
-                           "topVendors30": [{"vendor": r["vendor"], "amount": float(r["amt"]), "entries": r["n"]} for r in cur.fetchall()]}
-    out["asOf"] = today.isoformat()
-    return out

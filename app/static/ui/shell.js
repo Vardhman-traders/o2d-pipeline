@@ -178,7 +178,8 @@ window.VTShell = (() => {
       e.preventDefault(); open(url);
     } }, ...kids);
   }
-  function side(current, foot) {
+  // `part`: the address of the screen open now, for a module whose screens are listed under its name (app/shell.py, "sub").
+  function side(current, foot, part) {
     const box = el('div', { class: 'vs-side', role: 'navigation', 'aria-label': 'Main menu' },
       el('div', { class: 'vs-brand' }, el('b', { text: 'VT' }), 'Code Blue'));
     let group = '';
@@ -186,6 +187,9 @@ window.VTShell = (() => {
       if (m.group !== group) { group = m.group; box.append(el('small', { text: group })); }
       box.append(link(m.url, 'vs-item' + (m.key === current ? ' on' : '') + (m.locked ? ' vs-old' : ''), { id: m.key === 'home' ? 'homeBtn' : null, 'data-module': m.key,
         'aria-current': m.key === current ? 'page' : null }, icon(m.icon), el('span', { text: m.title }), m.locked ? lock() : null, kbd('Alt ' + m.slot)));
+      if (m.sub && m.screens.length > 1 && (m.key === current || part === 'all')) {
+        box.append(el('div', { class: 'vs-subs', role: 'group', 'aria-label': m.title }, m.screens.map((x) => link(x.url, 'vs-sub' + (x.url === part ? ' on' : ''), { 'aria-current': x.url === part ? 'page' : null }, x.title))));
+      }
     }
     if (st.links.length) box.append(el('small', { text: 'Links' }), ...st.links.map((l) => link(l.url, 'vs-item', {}, icon('link'), el('span', { text: l.name }))));
     box.append(el('div', { class: 'vs-who' }, el('div', { class: 'vs-name', text: st.name }), el('div', { class: 'vs-role', text: st.role.replace(/_/g, ' ') }), foot));
@@ -193,7 +197,7 @@ window.VTShell = (() => {
   }
   function drawer(current, foot) {
     closeOurs();
-    const dlg = windowOf('vs-drawer', 'Menu', side(current, foot ? foot() : null));
+    const dlg = windowOf('vs-drawer', 'Menu', side(current, foot ? foot() : null, 'all'));
     (dlg.querySelector('.on') || dlg.querySelector('a')).focus();
   }
 

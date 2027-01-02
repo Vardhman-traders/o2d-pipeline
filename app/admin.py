@@ -5,12 +5,12 @@ import re
 from datetime import date, datetime, timedelta
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from psycopg2 import errors as pgerr
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import access, auth, config, dashboard, db, roles, timeline
+from . import access, auth, config, db, order_filters, roles, timeline
 from . import modcommon as mc
 
 ADMIN = auth.require_roles("admin")
@@ -222,9 +222,7 @@ def delete_user(user_key: int, admin=Depends(ADMIN)):
 
 # ------------------------------------------------------------------ dashboard
 def _range(date_from, date_to):
-    with db.cursor() as cur:
-        today = dashboard.today_ist(cur)
-    date_to = date_to or today
+    date_to = date_to or mc.today_ist()
     date_from = date_from or (date_to - timedelta(days=29))
     if date_from > date_to:
         raise HTTPException(422, "date_from must not be after date_to")
@@ -234,54 +232,33 @@ def _range(date_from, date_to):
 
 
 @router.get("/dashboard")
-def get_dashboard(
-    date_from: date | None = None, date_to: date | None = None,
-    stage: list[str] | None = Query(default=None), channel: list[str] | None = Query(default=None),
-    submission_type: list[str] | None = Query(default=None),
-    delivery_status: list[str] | None = Query(default=None),
-    payment_status: list[str] | None = Query(default=None), ready_by: list[str] | None = Query(default=None),
-    colour_making_by: list[str] | None = Query(default=None),
-    delivered_by: list[str] | None = Query(default=None),
-    created_by: list[str] | None = Query(default=None), bill_kind: list[str] | None = Query(default=None),
-    sale_kind: list[str] | None = Query(default=None), viewer=Depends(access.require_page("dashboard_overview")),
-):
+def get_dashboard(request: Request, date_from: date | None = None, date_to: date | None = None,
+                  viewer=Depends(access.require_page("dashboard_overview"))):
+    from . import dashboard      # not at the top: it reads every module, and those import this file
     date_from, date_to = _range(date_from, date_to)
-    filters = {"stage": stage, "channel": channel, "submission_type": submission_type,
-               "delivery_status": delivery_status, "payment_status": payment_status, "ready_by": ready_by,
-               "colour_making_by": colour_making_by, "delivered_by": delivered_by, "created_by": created_by,
-               "bill_kind": bill_kind, "sale_kind": sale_kind}
-    return dashboard.build(date_from, date_to, filters)
+    return dashboard.build(date_from, date_to, _order_filters(request))
 
 
-# Backs the dashboard's "click a bar to see the orders" drill-down. date_from/date_to
-# scope it to the selected period (or omit both for the pipeline chart, which is
-# always "right now" regardless of period); stage and the hour range narrow further.
+def _order_filters(request: Request) -> dict:
+    """The All orders filters in the address, without the dates: those belong to the period."""
+    f = order_filters.filter_from_query(request)
+    return {k: v for k, v in f.items() if k in order_filters.MULTI}
+
+
 @router.get("/orders")
-def admin_list_orders(
-    date_from: Optional[date] = None, date_to: Optional[date] = None,
-    stage: Optional[str] = Query(default=None, description="one stage, or several comma-separated"),
-    min_hours: Optional[float] = None, max_hours: Optional[float] = None,
-    limit: int = Query(default=200, ge=1, le=500), viewer=Depends(access.require_page(*access.DASHBOARD_PAGES)),
-):
-    where, params = ["1=1"], []
-    if date_from:
-        where.append("order_date >= %s"); params.append(date_from)
-    if date_to:
-        where.append("order_date <= %s"); params.append(date_to)
-    if stage:
-        stages = [s.strip() for s in stage.split(",") if s.strip()]
-        where.append("stage = ANY(%s)"); params.append(stages)
-    if min_hours is not None:
-        where.append("hours_to_deliver >= %s"); params.append(min_hours)
-    if max_hours is not None:
-        where.append("hours_to_deliver < %s"); params.append(max_hours)
+def admin_list_orders(request: Request, limit: int = Query(default=200, ge=1, le=500),
+                      viewer=Depends(access.require_page(*access.DASHBOARD_PAGES))):
+    """The orders behind a figure of the Overview: the same filters as the All orders list."""
+    where, params = order_filters.build_where(order_filters.filter_from_query(request))
     with db.cursor() as cur:
         cur.execute(f"""
-            SELECT sl_no, dc_inv_no, order_date, stage, delivery_status, channel, submission_type,
-                   shipping_location, amount_received, cartage, hours_to_deliver, created_by
-            FROM v_orders WHERE {' AND '.join(where)}
-            ORDER BY order_date DESC, sl_no DESC LIMIT %s""", params + [limit])
-        return cur.fetchall()
+            SELECT v.sl_no, v.dc_inv_no, v.order_date, v.stage, v.delivery_status, v.channel, v.submission_type,
+                   v.shipping_location, v.amount_received, v.cartage, v.hours_to_deliver, v.created_by,
+                   count(*) OVER () AS total
+            FROM v_orders_archive v WHERE {where}
+            ORDER BY v.order_date DESC, v.sl_no DESC LIMIT %s""", params + [limit])
+        rows = cur.fetchall()
+    return {"total": rows[0]["total"] if rows else 0, "rows": rows}
 
 
 # ------------------------------------------------------------------ Excel export
@@ -302,20 +279,23 @@ IST_COLS = {"timestamp_created", "material_delivery_datetime", "last_updated_at"
 
 
 @router.get("/export.xlsx")
-def export_xlsx(date_from: date, date_to: date, viewer=Depends(access.require_page("dashboard_overview"))):
+def export_xlsx(request: Request, date_from: date, date_to: date,
+                viewer=Depends(access.require_page("dashboard_overview"))):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
-    from zoneinfo import ZoneInfo
 
+    from . import dashboard
     date_from, date_to = _range(date_from, date_to)
-    ist = ZoneInfo(dashboard.IST)
+    ist = mc.IST
     with db.cursor() as cur:
-        cur.execute(f"SELECT {', '.join(c for _, c, _ in EXPORT_COLUMNS)} FROM v_orders "
-                    "WHERE order_date BETWEEN %s AND %s ORDER BY order_date, sl_no", (date_from, date_to))
+        filters = _order_filters(request)
+        where, params = dashboard.orders_of(date_from, date_to, filters)      # the same orders the Overview counts
+        cur.execute(f"SELECT {', '.join(c for _, c, _ in EXPORT_COLUMNS)} FROM v_orders_archive v "
+                    f"WHERE {where} ORDER BY order_date, sl_no", params)
         rows = cur.fetchall()
         audit(cur, viewer, "export", f"{date_from} to {date_to}", {"rows": len(rows)})
-    summary = dashboard.headline(date_from, date_to)
+    summary = dashboard.headline(date_from, date_to, filters)
 
     wb = Workbook()
     ws = wb.active

@@ -272,7 +272,6 @@ entries:
     tests:
       - tests/test_modules.py::test_master_lists_are_managed_in_setup_and_protected_when_used
       - tests/test_modules.py::test_new_pages_and_module_tiles_follow_access
-      - tests/test_modules.py::test_admin_overview_kpis
   - id: DECOR-1
     what: VT Decor - clients, stage payments (wallpaper 40/30/20/10 from Setup), items raise the contract, owner-only edits, challan photos, GP = received minus expenses, quotation numbering
     speed: slow
@@ -434,12 +433,38 @@ entries:
       - tests/test_shell.py::test_an_exact_bill_number_comes_first
       - tests/test_shell.py::test_the_font_is_served_by_the_app_and_allowed_on_every_page
       - tests/test_shell.py::test_shared_helpers_have_one_copy
+  - id: OVERVIEW-1
+    what: Dashboard Overview - one story for one period; every figure equals its own module's, archived orders count, and the sentences are true
+    speed: fast
+    tests:
+      - tests/test_overview.py::test_archived_orders_count_and_the_steps_add_up
+      - tests/test_overview.py::test_what_waits_is_counted_by_place_and_age
+      - tests/test_overview.py::test_orders_in_and_out_by_day_and_by_week
+      - tests/test_overview.py::test_filters_reach_the_orders_but_not_the_money
+      - tests/test_overview.py::test_money_is_what_payments_says_and_each_entry_counts_once
+      - tests/test_overview.py::test_purchases_follow_the_period_and_what_is_unfinished_is_named
+      - tests/test_overview.py::test_every_breakdown_adds_up_and_opens_its_own_orders
+      - tests/test_overview.py::test_money_by_day_and_by_vendor_add_up_to_the_totals
+      - tests/test_overview.py::test_tasks_by_person_match_delegation
+      - tests/test_overview.py::test_the_sentences_over_the_breakdowns
+      - tests/test_overview.py::test_one_broken_module_leaves_the_rest_of_the_story
+      - tests/test_overview.py::test_the_overview_needs_its_own_page_right
+      - tests/test_overview.py::test_the_headline
+      - tests/test_overview.py::test_the_sentences
+      - tests/test_overview.py::test_whole_numbers_are_written_the_indian_way
+  - id: DUMMY-1
+    what: The dummy data for a local copy fills every module, is taken out without a trace, and never touches another computer
+    speed: fast
+    tests:
+      - tests/test_dummy_data.py::test_every_module_is_filled_and_emptied_again
+      - tests/test_dummy_data.py::test_it_refuses_a_database_elsewhere
   - id: SHELL-2
     what: Common structure in the browser - side menu, Ctrl+K, Alt keys, F1, F2, F8, Enter; the same on pages not rebuilt yet; nothing half typed is lost
     speed: slow
     tests:
       - tests/test_shell_ui.py::test_menu_home_and_the_alt_keys
       - tests/test_shell_ui.py::test_home_shuts_its_list_shows_figures_and_what_is_left_to_redesign
+      - tests/test_shell_ui.py::test_the_overview_leads_to_the_orders_behind_it
       - tests/test_shell_ui.py::test_go_anywhere_opens_screens_and_orders
       - tests/test_shell_ui.py::test_a_form_is_filled_and_saved_without_the_mouse
       - tests/test_shell_ui.py::test_arrows_move_in_the_order_list_and_enter_opens

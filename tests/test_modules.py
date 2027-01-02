@@ -303,18 +303,6 @@ def test_new_pages_and_module_tiles_follow_access(client, db_conn, days, seed):
     assert client.get("/delegation/scoreboard", headers=staff).status_code == 403                         # a sub page switched off
 
 
-def test_admin_overview_kpis(client, db_conn, days, seed):
-    admin = login(client, db_conn, "admin")
-    client.post("/payments/transactions", json=txn(amount=4321), headers=admin)
-    god, _ = user(client, db_conn, "purchase_godown")
-    client.post("/purchase/entries/godown", json={"vendorName": "KPI Vendor", "materialReceivedDate": days.isoformat(), "invoiceAmount": 100}, headers=god)
-    k = client.get("/admin/module-kpis", headers=admin).json()
-    assert set(k) >= {"payments", "delegation", "purchase", "asOf"}
-    assert k["payments"]["monthReceived"] >= 4321 and k["purchase"]["monthEntries"] >= 1
-    assert "openTasks" in k["delegation"]
-    assert client.get("/admin/module-kpis", headers=god).status_code == 403
-
-
 # ---------------------------------------------------------------- values typed on the module screens wait for review in Setup
 def test_new_values_from_the_screens_wait_for_review_and_are_usable_at_once(client, db_conn, days, seed):
     admin = login(client, db_conn, "admin")

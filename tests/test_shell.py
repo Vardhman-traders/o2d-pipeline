@@ -6,7 +6,7 @@ import re
 import uuid
 from datetime import date, timedelta
 
-from app import access, attendance, modcommon, o2d_screens, shell
+from app import access, attendance, db, delegation, modcommon, o2d_screens, shell
 from tests.conftest import ROOT, bill_no
 from tests.test_modules import days  # noqa: F401  (fixture)
 from tests.test_o2d_screens import add, client, ensure_date, login, seed  # noqa: F401  (fixtures)
@@ -212,12 +212,14 @@ def test_the_boxes_say_what_the_screens_say(client, db_conn, days, seed):
 
     money = client.get("/payments/dashboard", headers=admin).json()
     assert now["payments"] == {"Cash in hand": money["cashInHand"], "Bank": money["bankBalance"]}
-    kpi = client.get("/admin/module-kpis", headers=admin).json()
-    assert now["delegation"] == {"Open tasks": kpi["delegation"]["openTasks"], "Overdue": kpi["delegation"]["overdue"]}
-    assert now["purchase"] == {
-        "Month's entries": kpi["purchase"]["monthEntries"],
-        "Month's value": kpi["purchase"]["monthAmount"],
-    }
+    story = client.get(
+        "/admin/dashboard", params={"date_from": today.replace(day=1), "date_to": today}, headers=admin
+    ).json()
+    assert now["purchase"]["Month's value"] == story["purchase"]["amount"]
+    with db.cursor() as cur:
+        tasks = delegation.task_figures(cur, today)
+    assert now["delegation"] == {"Open tasks": tasks["open_n"], "Overdue": tasks["overdue"]}
+    assert now["purchase"]["Month's entries"] == story["purchase"]["entries"]
     att = attendance.get_today_attendance(None)
     assert now["attendance_owner"] == {"Marked today": len(att["marked"]), "Not marked yet": len(att["absent"])}
     members = [u for u in client.get("/admin/users", headers=admin).json() if not u["disabled"]]

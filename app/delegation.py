@@ -622,3 +622,33 @@ def extra_work_review(extra_key: int, body: ExtraReviewIn, user=Depends(ANY)):
         cur.execute("UPDATE fact_extra_work SET status = %s, points = %s, remark = %s, decided_by_user_key = %s, decided_at = now() WHERE extra_key = %s",
                     (body.status, points, body.remark.strip()[:500] or None, user["user_key"], extra_key))
     return f"Extra work approved - {points:+d} point(s) added to the score." if body.status == "Approved" else "Extra work rejected - no points."
+
+
+# ------------------------------------------------------------------ figures for Home and the Overview
+def task_figures(cur, today: date) -> dict:
+    """Delegation in numbers, everybody's tasks together (done30 and on_time30: the last 30 days)."""
+    d30 = today - timedelta(days=29)
+    cur.execute("""SELECT COUNT(*) FILTER (WHERE t.status = 'Pending') AS open_n,
+                          COUNT(*) FILTER (WHERE t.status = 'Pending' AND dd.full_date < %s) AS overdue,
+                          COUNT(*) FILTER (WHERE t.status = 'Pending' AND dd.full_date = %s) AS due_today,
+                          COUNT(*) FILTER (WHERE t.status = 'Completed By Staff') AS review,
+                          COUNT(*) FILTER (WHERE t.score IS NOT NULL AND cd.full_date >= %s) AS done30,
+                          COUNT(*) FILTER (WHERE t.score > 0 AND cd.full_date >= %s) AS on_time30
+                   FROM fact_task t JOIN dim_date dd ON dd.date_key = t.due_date_key
+                   LEFT JOIN dim_date cd ON cd.date_key = t.completed_date_key""", (today, today, d30, d30))
+    return cur.fetchone()
+
+
+def people_figures(cur, date_from: date, date_to: date, today: date) -> list[dict]:
+    """Each person's tasks: finished between these dates (on time, late), and what is open and overdue now."""
+    cur.execute("""SELECT u.display_name AS name,
+                          COUNT(*) FILTER (WHERE t.score > 0 AND cd.full_date BETWEEN %s AND %s) AS on_time,
+                          COUNT(*) FILTER (WHERE t.score <= 0 AND cd.full_date BETWEEN %s AND %s) AS late,
+                          COUNT(*) FILTER (WHERE t.status = 'Pending') AS open,
+                          COUNT(*) FILTER (WHERE t.status = 'Pending' AND dd.full_date < %s) AS overdue
+                   FROM fact_task t JOIN dim_user u ON u.user_key = t.staff_user_key
+                   JOIN dim_date dd ON dd.date_key = t.due_date_key
+                   LEFT JOIN dim_date cd ON cd.date_key = t.completed_date_key
+                   GROUP BY u.user_key, u.display_name""", (date_from, date_to, date_from, date_to, today))
+    rows = [dict(r) for r in cur.fetchall() if r["on_time"] or r["late"] or r["open"]]
+    return sorted(rows, key=lambda r: (-(r["on_time"] + r["late"]), r["name"]))

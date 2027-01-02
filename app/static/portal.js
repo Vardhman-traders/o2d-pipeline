@@ -135,8 +135,7 @@ async function openDrilldown(title, params) {
   const dlg = dialog(title, [body], [close], 'wide');
   close.addEventListener('click', () => dlg.close());
   try {
-    const qs = new URLSearchParams(params).toString();
-    const rows = await api('/admin/orders?' + qs);
+    const { total, rows } = await api('/admin/orders?' + queryFrom(params));
     const cols = [
       { head: 'Sl No', get: (r) => r.sl_no },
       { head: 'DC / Inv', get: (r) => r.dc_inv_no || '' },
@@ -149,7 +148,7 @@ async function openDrilldown(title, params) {
       { head: 'Hrs to deliver', num: 1, get: (r) => (r.hours_to_deliver == null ? '–' : fmtHours(Number(r.hours_to_deliver))) },
     ];
     body.replaceChildren(
-      h('p', { class: 'note', style: 'margin-bottom:10px', text: rows.length + ' matching order' + (rows.length === 1 ? '' : 's') + (rows.length === 200 ? ' (showing first 200)' : '') }),
+      h('p', { class: 'note', style: 'margin-bottom:10px', text: fmtInt(total) + ' order' + (total === 1 ? '' : 's') + (total > rows.length ? ` (the newest ${rows.length} are listed)` : '') }),
       rows.length ? tableFor(cols, rows, (r) => openOrderDetail(r.sl_no)) : h('div', { class: 'empty', text: 'No matching orders.' }));
   } catch (ex) {
     body.replaceChildren(h('div', { class: 'msg error', text: ex.message }));
@@ -365,7 +364,8 @@ const DASHBOARD_PAGE_KEYS = ['dashboard_overview', 'dashboard_orders'];
 const hasO2dScreen = () => !!S.user && (S.user.o2d_views || []).length > 0;  // the server lists the O2D screens this person may open
 
 const MODULES = {
-  dashboard: { title: 'Dashboard', stateKey: 'dashTab', hideTitle: true,
+  dashboard: { title: 'Dashboard', stateKey: 'dashTab', inMenu: true,      // its screens are listed in the side menu, so it needs no row of tabs
+   
     sections: [['overview', 'Overview', (p) => renderDashboard(p), 'dashboard_overview'],
       ['orders', 'All orders', (p) => renderOrders(p), 'dashboard_orders']] },
   setup: { title: 'Setup', stateKey: 'setupTab',
@@ -376,6 +376,8 @@ const MODULES = {
 };
 const sectionsOf = (mod) => mod.sections.filter((sec) => !sec[3] || can(sec[3]));
 
+// The part a module opens on: the one used last, if this person may open it.
+const firstPart = (key) => { const secs = sectionsOf(MODULES[key]).map(([id]) => id), last = S[MODULES[key].stateKey]; return secs.includes(last) ? last : secs[0]; };
 const lockedPart = (key, id) => VTShell.menu().some((m) => m.screens.some((x) => x.locked && x.url === `/#${key}/${id}`));
 function renderModule(body, key) {
   const mod = MODULES[key];
@@ -386,9 +388,13 @@ function renderModule(body, key) {
   const inner = h('div');
   // Top-right of the tab row: each section may park its main action (Download / Export) here.
   const actions = h('div', { class: 'module-actions', id: 'moduleActions' });
+  const tools = h('div', { class: 'module-tools' }), filters = h('div', { class: 'module-filters' });      // the same line: what the page is about
+  const title = h('h1', { class: mod.inMenu ? 'screen-title' : 'module-title', text: mod.title });
   const openInner = () => {
     stopTimer(); hideTip(); writeAddress();
-    actions.replaceChildren(); S.actionsSlot = actions;
+    for (const box of [actions, tools, filters]) box.replaceChildren();
+    S.actionsSlot = actions; S.toolsSlot = tools; S.filtersSlot = filters;
+    if (mod.inMenu) title.textContent = secs.find(([id]) => id === S[mod.stateKey])[1];
     // A fresh panel per visit: a slow response from a section you already left writes into a detached node.
     const panel = h('div', { id: 'panel' });
     inner.replaceChildren(panel);
@@ -405,11 +411,8 @@ function renderModule(body, key) {
     class: 'subtab', role: 'tab', 'aria-selected': String(S[mod.stateKey] === id), text: label + (id === 'access' && S.pendingRequests ? ` (${S.pendingRequests})` : '') + (id === 'lists' && S.pendingLists ? ` (${S.pendingLists})` : ''),
     onclick: () => pick(id) }, lockedPart(key, id) ? VTShell.lock(14) : null)));
   S.redrawModuleBar = drawBar;
-  document.documentElement.style.setProperty('--filters-h', '0px'); // only the orders list stacks filters under the tabs
-  // Dashboard's tabs already say where you are, so its big title is dropped (kept for Setup).
-  const head = h('div', { class: 'module-head' }, bar, actions);
-  body.append(mod.hideTitle ? h('h1', { class: 'sr-only', text: mod.title }) : h('h1', { class: 'module-title', text: mod.title }),
-    head, inner);
+  const head = h('div', { class: 'module-head' + (mod.inMenu ? ' one-line' : '') }, mod.inMenu ? [title, tools, actions, filters] : [bar, actions]);
+  body.append(...(mod.inMenu ? [] : [title]), head, inner);
   trackSticky(head, '--head-h');
   trackSticky(document.querySelector('.topbar'), '--topbar-h');
   drawBar(); openInner();
@@ -442,7 +445,7 @@ async function showPortal() {
     const modules = { dashboard: canAny(DASHBOARD_PAGE_KEYS), setup: admin };
     if (!modules[S.view]) S.view = 'home';
     const main = h('main', { class: 'wrap' });
-    mount(h('div', { class: 'shell' }, VTShell.side(S.view, menuFoot()), h('div', { class: 'page' }, topbar(), main)));
+    mount(h('div', { class: 'shell' }, VTShell.side(S.view, menuFoot(), S.view === 'dashboard' ? '/#dashboard/' + firstPart('dashboard') : null), h('div', { class: 'page' }, topbar(), main)));
     if (S.view === 'home') { writeAddress(); renderHome(main, links); } else renderModule(main, S.view);
     if (S.openOrder) { const n = S.openOrder; S.openOrder = null; openOrderDetail(n); }
   };
@@ -569,6 +572,10 @@ async function openAccessRequest(after) {
     } });
 }
 
+// An order's stage, always in the same colour.
+const STAGE_CLASS = { 'Awaiting godown': 's-godown', 'Awaiting dispatch': 's-dispatch', 'Awaiting receiving': 's-receiving', Closed: 's-closed', Cancelled: 's-cancelled' };
+const stagePill = (stage) => h('span', { class: 'pill ' + (STAGE_CLASS[stage] || ''), text: stage });
+
 // ------------------------------------------------------------------ charts
 function tableFor(cols, rows, onRow) {
   return h('div', { class: 'table-wrap' }, h('table', {},
@@ -578,111 +585,10 @@ function tableFor(cols, rows, onRow) {
       cols.map((c) => h('td', { class: c.num ? 'num' : '', text: c.get(r) })))))));
 }
 
-/* A card with a Chart/Table twin. build() returns the chart node; cols/rows describe the table view. */
-function chartCard(id, title, sub, build, cols, rows, extra) {
-  const body = h('div');
-  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'View' });
-  const draw = () => {
-    const tv = !!S.tableView[id];
-    body.replaceChildren(!rows.length ? h('div', { class: 'empty', text: 'No data for this period.' }) : (tv ? tableFor(cols, rows) : build()));
-    seg.replaceChildren(
-      h('button', { 'aria-pressed': String(!tv), text: 'Chart', onclick: () => { S.tableView[id] = false; draw(); } }),
-      h('button', { 'aria-pressed': String(tv), text: 'Table', onclick: () => { S.tableView[id] = true; draw(); } }));
-  };
-  draw();
-  return h('section', { class: 'chart-card' },
-    h('div', { class: 'chart-head' }, h('div', {}, h('h3', { text: title }), sub && h('div', { class: 'sub', text: sub })), rows.length ? seg : null),
-    body, extra);
-}
-
-function barList(rows, { valueKey = 'orders', fmt = fmtInt, tip, onClick }) {
-  const max = Math.max(...rows.map((r) => Number(r[valueKey]) || 0), 1);
-  return h('div', { class: 'bars' }, rows.map((r) => {
-    const v = Number(r[valueKey]) || 0;
-    const el = h('div', { class: 'bar-row' + (onClick ? ' clickable' : ''), tabindex: '0' },
-      h('div', { class: 'bar-label', title: r.label, text: r.label }),
-      h('div', { class: 'bar-track' }, h('div', { class: 'bar-fill', style: `width:${(v / max) * 100}%` })),
-      h('div', { class: 'bar-val', text: fmt(v) }));
-    const show = (e) => showTip(e, r.label, tip ? tip(r) : [[fmt(v), valueKey]]);
-    el.addEventListener('pointermove', show); el.addEventListener('focus', show);
-    el.addEventListener('pointerleave', hideTip); el.addEventListener('blur', hideTip);
-    if (onClick) {
-      el.addEventListener('click', () => onClick(r));
-      el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(r); } });
-    }
-    return el;
-  }));
-}
-
 function niceStep(max, ticks = 4) {
   const raw = max / ticks, p = Math.pow(10, Math.floor(Math.log10(raw || 1)));
   const f = raw / p;
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
-}
-
-/* Draws at the card's real pixel width (so text stays 10px) and redraws when the card resizes. */
-function columnChart(rows, opts) {
-  const wrap = h('div', { class: 'col-wrap' });
-  let lastW = 0;
-  const ro = new ResizeObserver(() => {
-    const w = Math.round(wrap.clientWidth);
-    if (w > 40 && Math.abs(w - lastW) > 1) { lastW = w; wrap.replaceChildren(columnSvg(rows, opts, w)); }
-  });
-  ro.observe(wrap);
-  return wrap;
-}
-
-function columnSvg(rows, { fmt = fmtInt, tip, labelEvery, height = 210, onClick, cumulative }, W) {
-  const H = height, m = { l: 46, r: cumulative ? 40 : 8, t: 16, b: 24 };
-  const pw = W - m.l - m.r, ph = H - m.t - m.b;
-  const maxV = Math.max(...rows.map((r) => r.value), 0);
-  const step = niceStep(maxV || 1), top = Math.max(step * Math.ceil((maxV || 1) / step), step);
-  const y = (v) => m.t + ph - (v / top) * ph;
-  const slot = pw / rows.length, bw = Math.min(24, slot * 0.72);
-  const svg = s('svg', { class: 'col-chart', width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Column chart, see the Table view for values' });
-  for (let v = 0; v <= top + 1e-9; v += step) {
-    svg.append(s('line', { class: v === 0 ? 'base-line' : 'grid-line', x1: m.l, x2: W - m.r, y1: y(v), y2: y(v) }),
-      s('text', { x: m.l - 6, y: y(v) + 3, 'text-anchor': 'end' }, fmt === fmtMoney ? nInt.format(v) : nInt.format(v)));
-  }
-  const every = labelEvery || Math.max(1, Math.ceil(rows.length / Math.max(3, Math.floor(pw / 80))));
-  const peakIdx = rows.findIndex((r) => r.value === maxV && maxV > 0);
-
-  // Cumulative % overlay - right axis, so "when have 80% of deliveries happened" reads at a glance.
-  let cumPoints = null;
-  if (cumulative) {
-    const total = rows.reduce((a, r) => a + r.value, 0) || 1;
-    let running = 0;
-    cumPoints = rows.map((r, i) => { running += r.value; return { x: m.l + slot * i + slot / 2, pct: running / total }; });
-    const yc = (pct) => m.t + ph - pct * ph;
-    [0, 0.25, 0.5, 0.75, 1].forEach((pct) => svg.append(
-      s('text', { x: W - m.r + 6, y: yc(pct) + 3, 'text-anchor': 'start' }, Math.round(pct * 100) + '%')));
-    const path = cumPoints.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${yc(p.pct)}`).join(' ');
-    svg.append(s('path', { class: 'cum-line', d: path, fill: 'none' }));
-    cumPoints.forEach((p) => svg.append(s('circle', { class: 'cum-dot', cx: p.x, cy: yc(p.pct), r: 2.5 })));
-  }
-
-  rows.forEach((r, i) => {
-    const cx = m.l + slot * i + slot / 2, x = cx - bw / 2, yy = y(r.value), rad = Math.min(4, bw / 2);
-    let bar = null;
-    if (r.value > 0) {
-      const d = `M${x},${m.t + ph} V${yy + rad} a${rad},${rad} 0 0 1 ${rad},${-rad} h${bw - 2 * rad} a${rad},${rad} 0 0 1 ${rad},${rad} V${m.t + ph} Z`;
-      bar = s('path', { class: 'bar', d });
-      svg.append(bar);
-    }
-    if (i % every === 0) svg.append(s('text', { x: cx, y: H - 8, 'text-anchor': 'middle' }, r.label));
-    if (i === peakIdx) svg.append(s('text', { class: 'peak', x: cx, y: yy - 5, 'text-anchor': 'middle' }, fmt(r.value)));
-    const hit = s('rect', { class: 'hit' + (onClick ? ' clickable' : ''), x: cx - slot / 2, y: m.t, width: slot, height: ph, tabindex: '0', 'aria-label': `${r.label}: ${fmt(r.value)}` });
-    const show = (e) => { if (bar) bar.classList.add('hot'); showTip(e, r.label, tip ? tip(r) : [[fmt(r.value), '']]); };
-    const hide = () => { if (bar) bar.classList.remove('hot'); hideTip(); };
-    hit.addEventListener('pointermove', show); hit.addEventListener('focus', show);
-    hit.addEventListener('pointerleave', hide); hit.addEventListener('blur', hide);
-    if (onClick) {
-      hit.addEventListener('click', () => onClick(r));
-      hit.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(r); } });
-    }
-    svg.append(hit);
-  });
-  return svg;
 }
 
 // ------------------------------------------------------------------ multi-select
@@ -738,271 +644,65 @@ function multiSelect(label, options, selected, onChange) {
   return wrap;
 }
 
-// ------------------------------------------------------------------ dashboard
-function delta(cur, prev, goodWhenUp = true, label = 'previous period') {
-  if (!delta.comparable) return null; // earlier period is only partly covered by the data: a % would mislead
-  if (prev == null || cur == null || prev === 0) return h('span', { class: 'delta flat', text: prev === 0 && cur > 0 ? `new vs ${label}` : `no ${label} data` });
-  const pct = (cur - prev) / prev;
-  if (Math.abs(pct) < 0.005) return h('span', { class: 'delta flat', text: `▬ flat vs ${label}` });
-  const up = pct > 0, good = up === goodWhenUp;
-  return h('span', { class: `delta ${up ? 'up' : 'down'}-${good ? 'good' : 'bad'}`, text: `${up ? '▲' : '▼'} ${nDec.format(Math.abs(pct) * 100)}% vs ${label}` });
-}
-
+// ------------------------------------------------------------------ period and filters
 function tile(label, value, sub, hero, icon) {
   return h('div', { class: 'tile' + (hero ? ' hero' : '') }, icon && h('span', { class: 'icon', text: icon }),
     h('div', { class: 'label', text: label }), h('div', { class: 'value', text: value }), h('div', { class: 'sub' }, sub));
 }
 
-/* A funnel stage, as a row of horizontal KPI scorecards - clickable through to the
-   matching orders. Segments in one funnel() call are meant to be mutually exclusive
-   and sum to the total. */
-function funnel(segments, total) {
-  return h('div', { class: 'funnel' }, segments.map((seg) => {
-    const pct = total ? seg.value / total : 0;
-    const el = h('div', { class: 'funnel-card' + (seg.onClick ? ' clickable' : ''), style: `--seg-color:${seg.color}`, tabindex: seg.onClick ? '0' : undefined },
-      h('div', { class: 'funnel-value', text: fmtInt(seg.value) }),
-      h('div', { class: 'funnel-label', text: seg.label }),
-      h('div', { class: 'funnel-pct', text: total ? fmtPct(pct) + ' of total' : '' }));
-    if (seg.onClick) {
-      el.addEventListener('click', seg.onClick);
-      el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); seg.onClick(); } });
-    }
-    return el;
-  }));
-}
-
-// Default window is the last 30 days; the From / To date pickers on the page change it.
-const DASHBOARD_WINDOW_DAYS = 30;
-function defaultDashboardRange() {
-  const to = todayIST();
-  return { from: shiftDate(to, -(DASHBOARD_WINDOW_DAYS - 1)), to };
-}
-
-// Same attribute list the Orders page filters by; the dashboard filters by the same values.
-const DASH_FILTER_GROUPS = [['stage', 'Stage'], ['channel', 'Order via'], ['submission_type', 'Submission type'],
+// The one-line top of the Overview and of All orders: the period, and a Filters button that opens the rest only when it is wanted.
+const FILTER_GROUPS = [['stage', 'Stage'], ['channel', 'Order via'], ['submission_type', 'Submission type'],
   ['delivery_status', 'Delivery status'], ['payment_status', 'Payment status'], ['ready_by', 'Ready by'],
   ['colour_making_by', 'Colour making by'], ['delivered_by', 'Delivered by'], ['created_by', 'Logged by'],
   ['bill_kind', 'Challan / Invoice'], ['sale_kind', 'Sales / Sales return']];
-
-async function renderDashboard(panel) {
-  const slot = S.actionsSlot || h('div'); // top-right of the tab row (see renderModule)
-  const stamp = h('span', { text: 'Loading…' });
-  const body = h('div', { id: 'dash-body' });
-  const dl = h('button', { class: 'btn primary', text: '⬇ Download Excel' });
-  let busy = false, last = null;
-  let options = {};
-  try { options = await api('/admin/orders/filter-options'); } catch { /* filters just won't have choices */ }
-  const dashSelections = {};
-  const dflt = defaultDashboardRange();
-  const fromEl = h('input', { type: 'date', id: 'dash_from', value: dflt.from, 'aria-label': 'From date' });
-  const toEl = h('input', { type: 'date', id: 'dash_to', value: dflt.to, 'aria-label': 'To date' });
-  const rangeMsg = h('span', { class: 'msg error', id: 'dash_range_msg' });
-  const currentRange = () => ({ from: fromEl.value || dflt.from, to: toEl.value || dflt.to });
-  const rangeOk = () => {
-    const r = currentRange();
-    const bad = r.from > r.to;
-    rangeMsg.textContent = bad ? '"From" date must be on or before "To" date.' : '';
+const PERIODS = [['today', 'Today', 0, 0], ['yesterday', 'Yesterday', -1, -1], ['7', 'Last 7 days', -6, 0], ['30', 'Last 30 days', -29, 0], ['90', 'Last 90 days', -89, 0]];      // key, name, first and last day counted from today
+function periodOf(key) {
+  const today = todayIST();
+  if (key === 'month') return { date_from: today.slice(0, 8) + '01', date_to: today };
+  if (key === 'last') { const end = shiftDate(today.slice(0, 8) + '01', -1); return { date_from: end.slice(0, 8) + '01', date_to: end }; }
+  const [, , a, b] = PERIODS.find(([k]) => k === key);
+  return { date_from: shiftDate(today, a), date_to: shiftDate(today, b) };
+}
+/* id: 'dash' or 'f', the start of the boxes' ids. anyDate: also offer "Any date". Gives the boxes for the top line, the filter panel, and what is chosen. */
+function orderTools(id, options, onChange, { anyDate = false, preset = null } = {}) {
+  const start = preset || { period: '30', filters: {} };
+  const d0 = periodOf('30');
+  const from = h('input', { type: 'date', id: id + '_from', value: d0.date_from, 'aria-label': 'From date' });
+  const to = h('input', { type: 'date', id: id + '_to', value: d0.date_to, 'aria-label': 'To date' });
+  const dates = h('span', { class: 'dates', hidden: true }, from, h('span', { text: 'to' }), to);
+  const msg = h('span', { class: 'msg error', id: id + '_range_msg', role: 'alert' });
+  const pick = h('select', { id: id + '_period', class: 'period', 'aria-label': 'Period' },
+    [...PERIODS, ['month', 'This month'], ['last', 'Last month'], ...(anyDate ? [['any', 'Any date']] : []), ['custom', 'Choose dates…']]
+      .map(([value, text]) => h('option', { value, text, selected: value === start.period })));
+  const ok = () => {
+    const bad = pick.value === 'custom' && (!from.value || !to.value || from.value > to.value);
+    msg.textContent = bad ? (from.value && to.value ? 'The first date must be on or before the second.' : 'Choose both dates.') : '';
     return !bad;
   };
-  const onRangeChange = () => { if (rangeOk()) load(); };
-  fromEl.addEventListener('change', onRangeChange);
-  toEl.addEventListener('change', onRangeChange);
-  const resetBtn = h('button', { type: 'button', class: 'btn', id: 'dash_reset', text: 'Last 30 days',
-    onclick: () => { const d = defaultDashboardRange(); fromEl.value = d.from; toEl.value = d.to; onRangeChange(); } });
-  const dateBar = h('div', { class: 'filter-row' },
-    h('span', { class: 'filter-label', text: 'Period' }),
-    h('label', { class: 'date-field' }, 'From ', fromEl), h('label', { class: 'date-field' }, 'To ', toEl), resetBtn, rangeMsg);
-  const filterBar = h('div', { class: 'filter-row' },
-    h('span', { class: 'filter-label', text: 'Filter by' }),
-    ...DASH_FILTER_GROUPS.map(([key, label]) => {
-      dashSelections[key] = new Set();
-      return multiSelect(label, options[key] || [], dashSelections[key], () => load());
-    }));
-  const archiveNote = h('div', { class: 'archive-note', id: 'archiveNote' },
-    h('strong', { text: 'Archived orders are not included on this page. ' }),
-    'An order is archived when it is at least 7 days old (by order date) and fully finished: ' +
-    'either Closed (delivered, received and payment recorded) or Cancelled. ' +
-    'Everything still open stays here, whatever its age. ' +
-    'To see archived orders, go to the "All orders" tab and tick "Include archived orders".');
-  const filterQuery = () => {
-    const qs = new URLSearchParams();
-    for (const [key] of DASH_FILTER_GROUPS) dashSelections[key].forEach((v) => qs.append(key, v));
-    return qs.toString();
-  };
-
-  let pending = false;
-  async function load() {
-    if (busy) { pending = true; return; } // a filter/date change during a refresh is re-run right after
-    busy = true; body.classList.add('loading');
-    const r = currentRange();
-    try {
-      const fq = filterQuery();
-      const d = await api(`/admin/dashboard?date_from=${r.from}&date_to=${r.to}` + (fq ? `&${fq}` : ''));
-      last = d;
-      const y = window.scrollY;
-      body.replaceChildren(...dashboardNodes(d));
-      window.scrollTo(0, y); // keep the reader's place across the 30 s refresh
-      stamp.textContent = 'Updated ' + new Date().toLocaleTimeString('en-IN', { hour12: false });
-    } catch (ex) {
-      if (ex.message !== 'Session ended') body.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'msg error', text: ex.message })));
-    } finally {
-      busy = false; body.classList.remove('loading');
-      if (pending && panel.isConnected) { pending = false; load(); }
-    }
-  }
-
-  dl.addEventListener('click', async () => {
-    if (!rangeOk()) return;
-    const r = currentRange();
-    dl.disabled = true; dl.textContent = 'Preparing…';
-    try {
-      const res = await api(`/admin/export.xlsx?date_from=${r.from}&date_to=${r.to}`, { raw: true });
-      const url = URL.createObjectURL(await res.blob());
-      const a = h('a', { href: url, download: `vardhman_orders_${r.from}_to_${r.to}.xlsx` });
-      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
-    } catch (ex) { alert(ex.message); }
-    dl.disabled = false; dl.textContent = '⬇ Download Excel';
+  const range = () => (pick.value === 'any' ? {} : pick.value === 'custom' ? { date_from: from.value, date_to: to.value } : periodOf(pick.value));
+  const changed = () => { if (ok()) onChange(); };
+  pick.addEventListener('change', () => {
+    dates.hidden = pick.value !== 'custom';
+    if (!dates.hidden) from.focus();
+    changed();
   });
+  from.addEventListener('change', changed); to.addEventListener('change', changed);
 
-  const moduleBox = h('div', { id: 'module-kpis' });
-  panel.replaceChildren(
-    dateBar,
-    filterBar,
-    archiveNote,
-    body,
-    moduleBox);
-  if (panel.isConnected) slot.replaceChildren(h('span', { class: 'live' }, h('span', { class: 'dot' }), 'Live · every 30 s · ', stamp), dl);
-  await Promise.all([load(), renderModuleKpis(moduleBox)]);
-  if (!panel.isConnected) return; // user already left this tab
-  S.timer = setInterval(() => {
-    if (!panel.isConnected) return stopTimer();
-    if (!document.hidden) { load(); renderModuleKpis(moduleBox); }
-  }, 30000);
-}
-
-// ---- the other modules at a glance (Payments, Delegation, Purchase) - one block each, under the order story.
-// Each block links to the module itself; nothing here names a company, mode or role: it all follows the lists in Setup.
-async function renderModuleKpis(box) {
-  let k;
-  try { k = await api('/admin/module-kpis'); } catch { return box.replaceChildren(); }
-  const head = (icon, title, url, note) => h('div', { class: 'module-kpi-head' },
-    h('h2', { text: icon + ' ' + title }), note ? h('span', { class: 'note', text: note }) : null,
-    h('button', { class: 'btn small', text: 'Open ↗', onclick: () => openAppLink(url) }));
-  const p = k.payments, dg = k.delegation, pu = k.purchase;
-  const net = (n) => (n < 0 ? '−' : '') + fmtMoney(Math.abs(n));
-  const sections = [
-    h('section', { class: 'module-kpis', id: 'kpi-payments' },
-      head('💳', 'Payments', '/payments/', 'Approved entries; this month = since the 1st'),
-      h('div', { class: 'kpis second' },
-        tile('Cash in hand', net(p.cashInHand), 'all approved cash entries', false, '💵'),
-        tile('Bank balance', net(p.bankBalance), 'non-cash modes', false, '🏦'),
-        tile('Received this month', fmtMoney(p.monthReceived), 'types counted as received', false, '📥'),
-        tile('Paid this month', fmtMoney(p.monthPaid), 'types counted as paid', false, '📤')),
-      h('div', { class: 'kpis second' },
-        tile('Cash sales this month', fmtMoney(p.monthCashSales), 'sales companies, cash only', false, '🛒'),
-        tile('Waiting for approval', fmtInt(p.pendingCount), fmtMoney(p.pendingAmount) + ' in total', false, '⏳'),
-        tile('Entries today', fmtInt(p.entriesToday), '', false, '🗓️'),
-        tile('Top company this month', p.monthNetByCompany[0] ? p.monthNetByCompany[0].name : '–', p.monthNetByCompany[0] ? 'net ' + net(p.monthNetByCompany[0].net) : '', false, '🏢'))),
-    h('section', { class: 'module-kpis', id: 'kpi-delegation' },
-      head('✅', 'Delegation', '/delegation/', 'Tasks and scores'),
-      h('div', { class: 'kpis second' },
-        tile('Open tasks', fmtInt(dg.openTasks), fmtInt(dg.dueToday) + ' due today', false, '📋'),
-        tile('Overdue', fmtInt(dg.overdue), 'still pending past the deadline', false, '⚠️'),
-        tile('Waiting for review', fmtInt(dg.awaitingReview), 'submitted, manager to decide', false, '🔎'),
-        tile('On time (30 days)', dg.onTimeRate30 == null ? '–' : dg.onTimeRate30 + '%', fmtInt(dg.completed30) + ' submitted', false, '🎯')),
-      dg.top.length ? h('p', { class: 'note', text: 'Top scores: ' + dg.top.map((t) => `${t.name} (${t.score})`).join(' · ') }) : null),
-    h('section', { class: 'module-kpis', id: 'kpi-purchase' },
-      head('🧾', 'Purchase report', '/purchase/', 'This month'),
-      h('div', { class: 'kpis second' },
-        tile('Entries', fmtInt(pu.monthEntries), pu.sites.map((s) => `${s.site} ${s.entries}`).join(' · '), false, '📦'),
-        tile('Invoice value', fmtMoney(pu.monthAmount), pu.sites.map((s) => `${s.site} ${fmtMoney(s.amount)}`).join(' · '), false, '💰'),
-        tile('Missing invoice no. or amount', fmtInt(pu.monthIncomplete), 'entries to complete', false, '✏️'),
-        tile('Top vendor (30 days)', pu.topVendors30[0] ? pu.topVendors30[0].vendor : '–', pu.topVendors30[0] ? fmtMoney(pu.topVendors30[0].amount) : '', false, '🏭'))),
-  ];
-  box.replaceChildren(...sections);
-}
-
-function dashboardNodes(d) {
-  const hd = d.headline, pv = d.previous, days = d.range.days;
-  delta.comparable = !!d.data_start && d.range.previous_from >= d.data_start;
-  const periodLabel = `${fmtDate(d.range.from)} – ${fmtDate(d.range.to)} · ${days} day${days > 1 ? 's' : ''}`;
-  const prevLabel = `prior ${days} day${days > 1 ? 's' : ''}`;
-  const drill = (extra) => openDrilldown(extra.title, { date_from: d.range.from, date_to: d.range.to, ...extra.params });
-
-  // ---- the story: total -> cancelled / open / delivered, delivered -> awaiting receiving / closed
-  const cancelled = hd.cancelled, delivered = hd.delivered, closed = hd.closed;
-  const open = hd.orders - delivered;      // hd.orders already leaves out the cancelled ones
-  const awaitingReceiving = delivered - closed;
-
-  const topFunnel = funnel([
-    { label: 'Still open (awaiting godown / dispatch)', value: open, color: 'var(--warn)', onClick: () => drill({ title: 'Open orders', params: { stage: 'Awaiting godown,Awaiting dispatch' } }) },
-    { label: 'Delivered', value: delivered, color: 'var(--good)', onClick: () => drill({ title: 'Delivered orders', params: { stage: 'Awaiting receiving,Closed' } }) },
-  ], hd.orders);
-  const subFunnel = funnel([
-    { label: 'Awaiting receiving / payment', value: awaitingReceiving, color: 'var(--warn)', onClick: () => drill({ title: 'Awaiting receiving or payment', params: { stage: 'Awaiting receiving' } }) },
-    { label: 'Fully closed', value: closed, color: 'var(--good)', onClick: () => drill({ title: 'Fully closed orders', params: { stage: 'Closed' } }) },
-  ], delivered);
-
-  const storyCard = h('div', { class: 'card story-card' },
-    h('div', { class: 'section-head' }, h('div', {}, h('h1', { text: fmtInt(hd.orders) + ' orders' }), h('div', { class: 'sub', text: periodLabel })),
-      delta(hd.orders, pv.orders, true, prevLabel)),
-    topFunnel,
-    h('p', { class: 'note', style: 'margin:10px 0 0' },
-      h('a', { href: '#', text: fmtInt(cancelled) + ' cancelled order' + (cancelled === 1 ? '' : 's'),
-               onclick: (e) => { e.preventDefault(); drill({ title: 'Cancelled orders', params: { stage: 'Cancelled' } }); } }),
-      ' are not counted above.'),
-    h('div', { class: 'funnel-sub-label', text: 'Of the delivered orders:' }), subFunnel);
-
-  const kpi2 = h('div', { class: 'kpis second' },
-    tile('Typical order-to-delivery time', fmtHours(hd.median_hours), (() => { const dm = delta(hd.median_hours, pv.median_hours, false, prevLabel); return dm ? ['median · ', dm] : 'median'; })(), false, '⏱️'),
-    tile('Delivered within 24 h', fmtPct(hd.within_24h), 'of delivered orders', false, '⚡'),
-    tile('Amount received', fmtMoney(hd.amount_received), delta(Number(hd.amount_received), Number(pv.amount_received), true, prevLabel), false, '💰'),
-    tile('Cartage', fmtMoney(hd.cartage), delta(Number(hd.cartage), Number(pv.cartage), false, prevLabel), false, '🧮'));
-
-  // orders per day - click a day to see that day's orders
-  const daily = d.daily.map((x) => ({ ...x, label: fmtDate(x.date), value: x.orders }));
-  const perDay = chartCard('daily', 'Orders per day', periodLabel,
-    () => columnChart(daily, {
-      tip: (r) => [[fmtInt(r.orders), 'orders'], [fmtInt(r.cancelled), 'cancelled'], [fmtHours(r.avg_hours), 'avg to deliver']].concat(r.holiday ? [['Monday', 'holiday']] : []),
-      onClick: (r) => openDrilldown('Orders on ' + fmtDate(r.date), { date_from: r.date, date_to: r.date }),
-    }),
-    [{ head: 'Date', get: (r) => fmtDate(r.date) }, { head: 'Orders', num: 1, get: (r) => fmtInt(r.orders) }, { head: 'Cancelled', num: 1, get: (r) => fmtInt(r.cancelled) }, { head: 'Avg to deliver', num: 1, get: (r) => fmtHours(r.avg_hours) }],
-    d.daily.filter((x) => x.orders > 0 || !x.holiday), null);
-
-  // pipeline - click a stage to see those orders (always "right now", not period-scoped)
-  const pipe = d.pipeline;
-  const pipeCard = chartCard('pipeline', 'Where open orders are right now', 'All dates, not just the selected period',
-    () => barList(pipe, {
-      tip: (r) => [[fmtInt(r.orders), 'open orders'], [r.oldest ? 'since ' + fmtDate(r.oldest) : '', 'oldest']],
-      onClick: (r) => openDrilldown(r.label, { stage: r.label }),
-    }),
-    [{ head: 'Stage', get: (r) => r.label }, { head: 'Orders', num: 1, get: (r) => fmtInt(r.orders) }, { head: 'Oldest', get: (r) => fmtDate(r.oldest) }], pipe,
-    h('p', { class: 'note', style: 'margin-top:10px', text: 'Awaiting godown = no delivery status yet. Awaiting dispatch = not delivered. Awaiting receiving = delivered but date received or payment status missing.' }));
-
-  // delivery time, Pareto-style: biggest bucket first, with a cumulative-% line
-  // on the right axis - click a bucket to see those orders
-  const buckets = d.delivery_time_buckets
-    .map((b) => ({ label: b.bucket, value: b.n, min_hours: b.min_hours, max_hours: b.max_hours }))
-    .sort((a, b) => b.value - a.value);
-  const timeCard = chartCard('o2d', 'Order-to-delivery time', `Median ${fmtHours(hd.median_hours)} · 9 in 10 within ${fmtHours(hd.p90_hours)} · average ${fmtHours(hd.avg_hours)}`,
-    () => columnChart(buckets, {
-      labelEvery: 1, cumulative: true, tip: (r) => [[fmtInt(r.value), 'orders']],
-      onClick: (r) => openDrilldown(r.label + ' to deliver', { min_hours: r.min_hours, ...(r.max_hours != null ? { max_hours: r.max_hours } : {}) }),
-    }),
-    [{ head: 'Time from logging to delivery', get: (r) => r.label }, { head: 'Orders', num: 1, get: (r) => fmtInt(r.value) }], buckets, null);
-
-  const oldest = h('section', { class: 'chart-card wide' },
-    h('div', { class: 'chart-head' }, h('div', {}, h('h3', { text: 'Longest-waiting open orders' }), h('div', { class: 'sub', text: 'Oldest 10 orders that are not closed or cancelled (any date)' }))),
-    d.oldest_open.length ? tableFor([
-      { head: 'Sl No', get: (r) => r.sl_no }, { head: 'DC / Inv', get: (r) => r.dc_inv_no || '' }, { head: 'Order date', get: (r) => fmtDate(r.order_date) },
-      { head: 'Stage', get: (r) => r.stage }, { head: 'Delivery status', get: (r) => r.delivery_status || '–' },
-      { head: 'Waiting', num: 1, get: (r) => fmtHours(Number(r.age_hours)) }, { head: 'Location', get: (r) => r.shipping_location || '' }], d.oldest_open)
-      : h('div', { class: 'empty', text: 'Nothing is waiting. 🎉' }));
-
-  return [storyCard, kpi2,
-    h('div', { class: 'grid' }, h('div', { class: 'wide' }, perDay)),
-    h('div', { class: 'grid' }, pipeCard, timeCard),
-    h('div', { class: 'grid' }, oldest)];
+  const chosen = {};
+  const boxes = FILTER_GROUPS.map(([key, label]) => { chosen[key] = new Set(start.filters[key] || []); return multiSelect(label, options[key] || [], chosen[key], () => { mark(); onChange(); }); });
+  const clear = h('button', { type: 'button', class: 'linklike', text: 'Clear all', onclick: () => { Object.values(chosen).forEach((x) => x.clear()); boxes.forEach((b) => b.refresh()); mark(); onChange(); } });
+  const panel = h('div', { class: 'filter-panel', id: id + '_filters', hidden: true }, boxes, clear);
+  const btn = h('button', { type: 'button', class: 'btn', id: id + '_filter', 'aria-expanded': 'false', 'aria-controls': id + '_filters', onclick: () => { panel.hidden = !panel.hidden; btn.setAttribute('aria-expanded', String(!panel.hidden)); } });
+  // closed, the button still says that something is filtered, and by what
+  const mark = () => {
+    const on = FILTER_GROUPS.filter(([key]) => chosen[key].size);
+    btn.textContent = on.length ? `Filters (${on.length})` : 'Filters';
+    btn.classList.toggle('active', on.length > 0);
+    btn.title = on.map(([key, label]) => `${label}: ${[...chosen[key]].join(', ')}`).join('\n');
+    clear.hidden = !on.length;
+  };
+  mark();
+  return { nodes: [pick, dates, btn, msg], panel, range, ok, chosen, filters: () => Object.fromEntries(Object.entries(chosen).filter(([, x]) => x.size).map(([k, x]) => [k, [...x]])) };
 }
 
 // ------------------------------------------------------------------ members

@@ -2,12 +2,6 @@
 /* Admin tools: the Orders tab (filters, saved filters, Excel export) and the Import tab (bulk upload with template,
    validation, inline fixes, undo). Loaded after portal.js and uses its helpers (h, api, S, dialog, formDialog ...). */
 
-const FILTER_GROUPS = [['stage', 'Stage'], ['channel', 'Order via'], ['submission_type', 'Submission type'],
-  ['delivery_status', 'Delivery status'], ['payment_status', 'Payment status'], ['ready_by', 'Ready by'],
-  ['colour_making_by', 'Colour making by'], ['delivered_by', 'Delivered by'], ['created_by', 'Logged by'],
-  ['bill_kind', 'Challan / Invoice'], ['sale_kind', 'Sales / Sales return']];
-// Each pair is [min key, max key]; rendered as one "from – to" field instead of two separate boxes.
-const RANGE_FILTERS = [['min_amount', 'max_amount', 'Amount (Rs)'], ['min_cartage', 'max_cartage', 'Cartage (Rs)']];
 const ORDER_COLS = [['sl_no', 'Sl'], ['order_date', 'Order date'], ['dc_inv_no', 'DC/Inv'], ['stage', 'Stage'], ['channel', 'Via'],
   ['delivery_status', 'Delivery'], ['payment_status', 'Payment'], ['amount_received', 'Amount'], ['cartage', 'Cartage'], ['hours_to_deliver', 'Hours']];
 
@@ -120,12 +114,6 @@ async function deleteOrder(row, onDeleted) {
   } catch (ex) { alert(ex.message); }
 }
 
-// A "from – to" pair of inputs sharing one label, used for amount/cartage/date ranges.
-function rangeField(label, fromEl, toEl) {
-  return h('div', { class: 'field' }, h('label', {}, label),
-    h('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, fromEl, h('span', { text: '–' }), toEl));
-}
-
 function queryFrom(filter, extra) {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(filter)) {
@@ -203,40 +191,29 @@ async function renderOrders(panel) {
   catch (ex) { return panel.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
 
   const st = { filter: {}, sort: 'order_date', dir: 'desc', offset: 0, limit: 50, seq: 0 };
-  const inputs = {};
   const results = h('div');
-
-  // Same top panel as the Dashboard (Period + Filter by); the only extra is the Sl / DC number search.
-  const last30 = () => { const to = todayIST(); return { from: shiftDate(to, -29), to }; };
-  const d0 = last30();
-  inputs.date_from = h('input', { type: 'date', id: 'f_from', value: d0.from, 'aria-label': 'From date' });
-  inputs.date_to = h('input', { type: 'date', id: 'f_to', value: d0.to, 'aria-label': 'To date' });
-  inputs.sl_no = h('input', { type: 'search', id: 'f_sl', placeholder: 'Sl no. or DC/Inv no.', 'aria-label': 'Search by Sl number', autocomplete: 'off' });
-  let view = 'open';  // which KPI card is selected; it filters the whole page (opens on the orders still running: closed ones are one click away)
-  const selections = {};  // key -> Set of chosen values, owned by each multiSelect widget
-  const groups = FILTER_GROUPS.map(([key, label]) => {
-    selections[key] = new Set();
-    return multiSelect(label, options[key] || [], selections[key], () => run());
-  });
+  const preset = S.ordersPreset;      // arriving from the Overview: the same orders it was talking about
+  S.ordersPreset = null;
+  const tools = orderTools('f', options, () => run(), { anyDate: true, preset });
+  const find = h('input', { type: 'search', id: 'f_sl', placeholder: 'Find by Sl or bill number', title: 'Looks through every date, archived orders included', 'aria-label': 'Find by Sl number or bill number, any date', autocomplete: 'off' });
+  let view = 'open';  // which count is selected; it filters the whole page (opens on the orders still running: closed ones are one click away)
 
   const collect = () => {
     const f = {};
-    const sl = inputs.sl_no.value.trim();
+    const sl = find.value.trim();
     if (sl) {
       // Looking up one order: search every date, archived included, so a known number is always found.
       f.sl_no = sl; f.include_archived = true;
     } else {
-      if (inputs.date_from.value) f.date_from = inputs.date_from.value;
-      if (inputs.date_to.value) f.date_to = inputs.date_to.value;
+      Object.assign(f, tools.range());
       // Choosing the Closed or Cancelled stage in the Stage filter is asking to see them, so a card that hides them steps aside
-      const hides = { open: ['Closed', 'Cancelled'], active: ['Cancelled'], in_progress: ['Closed', 'Cancelled'] }[view] || [];
-      f.view = hides.some((s) => selections.stage.has(s)) ? '' : view;   // '' = everything that is not archived
+      const hides = { open: ['Closed', 'Cancelled'], active: ['Cancelled'] }[view] || [];
+      f.view = hides.some((s) => tools.chosen.stage.has(s)) ? '' : view;   // '' = everything that is not archived
     }
-    for (const [key] of FILTER_GROUPS) { if (selections[key].size) f[key] = [...selections[key]]; }
-    return f;
+    return Object.assign(f, tools.filters());
   };
 
-  const run = () => { st.filter = collect(); st.offset = 0; load(); loadKpis(); };
+  const run = () => { if (!tools.ok()) return; st.filter = collect(); st.offset = 0; load(); loadKpis(); };
 
   // What was just done (an edit or a delete), kept at the top of the page until dismissed.
   const notice = h('div', { id: 'actionSummary', role: 'status', 'aria-live': 'polite' });
@@ -266,21 +243,21 @@ async function renderOrders(panel) {
       const body = data.rows.map((r) => h('tr', { class: 'clickable-row', tabindex: '0', title: 'Open order details', onclick: () => openOrderDetail(r.sl_no),
         onkeydown: (e) => { if (e.key === 'Enter') openOrderDetail(r.sl_no); } },
         h('td', { text: r.sl_no }), h('td', { text: fmtDate(r.order_date) }), h('td', { text: r.dc_inv_no }),
-        h('td', {}, h('span', { class: 'pill' + (r.is_cancelled ? ' off' : ''), text: r.stage }), r.archived ? h('span', { class: 'pill warn', text: 'Archived' }) : null),
+        h('td', {}, stagePill(r.stage), r.archived ? h('span', { class: 'pill warn', text: 'Archived' }) : null),
         h('td', { text: r.channel || '' }), h('td', { text: r.delivery_status || '' }), h('td', { text: r.payment_status || '' }),
         h('td', { class: 'num', text: money(r.amount_received) }), h('td', { class: 'num', text: money(r.cartage) }),
         h('td', { class: 'num', text: r.hours_to_deliver == null ? '' : fmtHours(r.hours_to_deliver) }),
-        h('td', { class: 'row', style: 'gap:4px' },
-          h('button', { class: 'btn small', text: 'View', onclick: (e) => { e.stopPropagation(); openOrderDetail(r.sl_no); } }),
+        h('td', {}, h('div', { class: 'acts' },
+          canEditOrders ? null : h('button', { class: 'btn small', text: 'View', onclick: (e) => { e.stopPropagation(); openOrderDetail(r.sl_no); } }),
           canEditOrders ? h('button', { class: 'btn small', text: 'Edit', onclick: (e) => { e.stopPropagation(); openOrderEdit(r, options, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null,
-          mayDelete ? h('button', { class: 'btn small danger', text: 'Delete', onclick: (e) => { e.stopPropagation(); deleteOrder(r, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null)));
+          mayDelete ? h('button', { class: 'btn small danger', text: 'Delete', onclick: (e) => { e.stopPropagation(); deleteOrder(r, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null))));
       const last = Math.min(st.offset + st.limit, data.total);
       const prev = h('button', { class: 'btn small', text: '‹ Previous', disabled: st.offset === 0 || null, onclick: () => { st.offset = Math.max(0, st.offset - st.limit); load(); } });
       const next = h('button', { class: 'btn small', text: 'Next ›', disabled: last >= data.total || null, onclick: () => { st.offset += st.limit; load(); } });
-      results.replaceChildren(
+      results.replaceChildren(...[
         h('p', { class: 'note', id: 'orderCount', text: data.total ? `Showing ${st.offset + 1}–${last} of ${fmtInt(data.total)} orders` : 'No orders match these filters.' }),
         data.rows.length ? h('div', { class: 'table-wrap sticky-head' }, h('table', { id: 'ordersTable' }, h('thead', {}, head), h('tbody', {}, body))) : null,
-        h('div', { class: 'row', style: 'margin-top:10px' }, prev, next));
+        data.total > st.limit ? h('div', { class: 'row', style: 'margin-top:10px' }, prev, next) : null].filter(Boolean));
     } catch (ex) { results.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
   };
 
@@ -291,86 +268,46 @@ async function renderOrders(panel) {
     btn.disabled = false;
   };
 
-  const slot = S.actionsSlot || h('div'); // top-right of the tab row (see renderModule)
-  const exportBtn = h('button', { class: 'btn primary', id: 'exportBtn', text: '⬇ Export to Excel', onclick: () => exportXlsx(exportBtn) });
-  const rangeMsg = h('span', { class: 'msg error', id: 'f_range_msg' });
-  const onDates = () => {
-    const bad = inputs.date_from.value && inputs.date_to.value && inputs.date_from.value > inputs.date_to.value;
-    rangeMsg.textContent = bad ? '"From" date must be on or before "To" date.' : '';
-    if (!bad) run();
-  };
-  inputs.date_from.addEventListener('change', onDates);
-  inputs.date_to.addEventListener('change', onDates);
+  const exportBtn = h('button', { type: 'button', class: 'btn', id: 'exportBtn', text: 'Download Excel', onclick: () => exportXlsx(exportBtn) });
   let slTimer = null;
-  inputs.sl_no.addEventListener('input', () => { clearTimeout(slTimer); slTimer = setTimeout(run, 400); });
-  inputs.sl_no.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(slTimer); run(); } });
-  const findBtn = h('button', { type: 'button', class: 'btn primary', id: 'f_find', text: 'Find', onclick: () => { clearTimeout(slTimer); run(); } });
-  const clearBtn = h('button', { type: 'button', class: 'btn', id: 'f_clearfind', text: 'Clear', onclick: () => { inputs.sl_no.value = ''; clearTimeout(slTimer); run(); inputs.sl_no.focus(); } });
+  find.addEventListener('input', () => { clearTimeout(slTimer); slTimer = setTimeout(run, 400); });
+  find.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(slTimer); run(); } });
 
-  // The tab row, the filters and (below) the table header stay put while the list scrolls.
-  const extraRows = [
-    h('div', { class: 'filter-row' }, h('span', { class: 'filter-label', text: 'Filter by' }), ...groups),
-    h('div', { class: 'filter-row' }, h('span', { class: 'filter-label', text: 'Find order' }), inputs.sl_no, findBtn, clearBtn,
-      h('span', { class: 'note', text: 'Searches all dates, including archived orders.' }))];
-  // Counts for the current filters. Each card is also a filter: click one to narrow the whole page to it.
-  const kpis = h('div', { class: 'kpi-strip', id: 'orderKpis' });
-  const KPI_CARDS = [['open', 'Open orders', 'shown by default - closed and cancelled are hidden', 'k-active'], ['total', 'Total orders', 'all orders, archived included', ''],
-    ['active', 'Active', 'not archived, cancelled left out', ''],
-    ['archived', 'Archived', 'closed or cancelled, 7+ days old', 'k-archived'], ['in_progress', 'In progress', 'active, not yet closed', ''],
-    ['closed', 'Closed', 'delivered, received, paid', ''], ['cancelled', 'Cancelled', '', '']];
+  // Counts for the current filters, in one line. Each is also a filter: press one to narrow the whole page to it.
+  const kpis = h('div', { class: 'count-row', id: 'orderKpis', role: 'group', 'aria-label': 'Show' });
+  const COUNTS = [['open', 'Open', 'Everything still running'], ['closed', 'Closed', 'Delivered, received and payment noted'], ['cancelled', 'Cancelled', 'Cancelled orders'],
+    ['active', 'Not archived', 'Open and recently closed orders'], ['archived', 'Archived', 'Closed or cancelled, and at least 7 days old'], ['total', 'All orders', 'Everything, archived included']];
   let kpiSeq = 0;
   const loadKpis = async () => {
     const seq = ++kpiSeq;
     try {
       const k = await api('/admin/orders/summary?' + queryFrom(collect(), {}));
       if (seq !== kpiSeq) return;
-      kpis.replaceChildren(...KPI_CARDS.map(([key, label, sub, cls]) => h('button', {
-        type: 'button', class: 'kpi clickable ' + cls + (view === key ? ' selected' : ''), 'data-view': key, 'aria-pressed': String(view === key),
-        title: 'Show only: ' + label,
-        onclick: () => { view = view === key && key !== 'open' ? 'open' : key; run(); } },
-        h('div', { class: 'k-label', text: label }), h('div', { class: 'k-value', text: fmtInt(k[key]) }), sub ? h('div', { class: 'k-sub', text: sub }) : null)));
+      const had = kpis.contains(document.activeElement);
+      kpis.replaceChildren(...COUNTS.map(([key, label, title]) => h('button', { type: 'button', class: 'count k-' + key, 'data-view': key, 'aria-pressed': String(view === key), title,
+        onclick: () => { view = view === key ? 'open' : key; run(); } }, label, h('b', { class: 'k-value', text: fmtInt(k[key]) }))));
+      if (had) kpis.querySelector('[aria-pressed="true"]')?.focus();
     } catch { kpis.replaceChildren(); }
   };
-  const toggle = h('button', { type: 'button', class: 'btn small', id: 'f_toggle', 'aria-expanded': 'true', text: 'Hide filters ▲' });
-  const filtersBox = h('div', { class: 'sticky-filters', id: 'orderFilters' },
-    h('div', { class: 'filter-row' }, h('span', { class: 'filter-label', text: 'Period' }),
-      h('label', { class: 'date-field' }, 'From ', inputs.date_from), h('label', { class: 'date-field' }, 'To ', inputs.date_to),
-      h('button', { type: 'button', class: 'btn', id: 'f_last30', text: 'Last 30 days',
-        onclick: () => { const d = last30(); inputs.date_from.value = d.from; inputs.date_to.value = d.to; onDates(); } }),
-      rangeMsg, h('span', { class: 'grow' }), toggle),
-    ...extraRows);
-  toggle.addEventListener('click', () => {
-    const hide = toggle.getAttribute('aria-expanded') === 'true';
-    extraRows.forEach((r) => { r.hidden = hide; });
-    toggle.setAttribute('aria-expanded', String(!hide));
-    toggle.textContent = hide ? 'Show filters ▼' : 'Hide filters ▲';
-  });
-  panel.replaceChildren(
-    notice,
-    filtersBox,
-    kpis,
-    h('div', { class: 'note', id: 'archiveNote', text: 'Archived orders (closed or cancelled, 7+ days old) are hidden by default. Click the Archived or Total orders card to see them.' }),
-    photoCheckPanel(inputs),
-    results);
-  trackSticky(filtersBox, '--filters-h');
-  loadKpis();
-  const addBtn = canManageOrders() ? h('button', { class: 'btn', id: 'addOrderBtn', text: '+ Add order',
-    onclick: () => openOrderAdd(options, (n) => { showNotice(n); run(); loadKpis(); }) }) : null;
-  if (panel.isConnected) slot.replaceChildren(...[addBtn, exportBtn].filter(Boolean));
+  const photosBtn = h('button', { type: 'button', class: 'btn', id: 'photoCheckBtn', text: 'Photo check', title: 'Orders with a missing photo, or the same photo on different orders', onclick: () => openPhotoCheck(tools.range()) });
+  const addBtn = canManageOrders() ? h('button', { type: 'button', class: 'btn', id: 'addOrderBtn', text: 'Add order',
+    onclick: () => openOrderAdd(options, (n) => { showNotice(n); run(); }) }) : null;
+  panel.replaceChildren(notice, kpis, results);
+  if (!panel.isConnected) return;
+  S.toolsSlot.replaceChildren(...tools.nodes, find);
+  S.filtersSlot.replaceChildren(tools.panel);
+  S.actionsSlot.replaceChildren(...[photosBtn, addBtn, exportBtn].filter(Boolean));
   run();
 }
 
 // Orders whose photos need a second look: no dispatch photo, no receiving photo, or the same picture on different orders (a wrong photo).
-// Uses the same From / To dates as the list above (the order date).
-function photoCheckPanel(inputs) {
+// Uses the period chosen on the page (the order date).
+function openPhotoCheck(range) {
   const body = h('div', { id: 'photoCheckBody' });
   const load = async () => {
     body.replaceChildren(h('p', { class: 'note', text: 'Checking…' }));
     try {
-      const qs = new URLSearchParams();
-      if (inputs.date_from.value) qs.set('date_from', inputs.date_from.value);
-      if (inputs.date_to.value) qs.set('date_to', inputs.date_to.value);
-      const d = await api('/admin/orders/photo-check?' + qs.toString());
+      const d = await api('/admin/orders/photo-check?' + queryFrom(range));
       const order = (r) => h('tr', { class: 'clickable-row', tabindex: '0', onclick: () => openOrderDetail(r.slNo) },
         h('td', { text: r.slNo }), h('td', { text: r.dcNo }), h('td', { text: fmtDate(r.orderDate) }), h('td', { text: r.deliveredBy }), h('td', { text: r.address }));
       const table = (rows, empty) => rows.length
@@ -389,7 +326,10 @@ function photoCheckPanel(inputs) {
         h('button', { class: 'btn', type: 'button', text: 'Check again', onclick: load }));
     } catch (ex) { body.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
   };
-  return collapsible('photoCheck', 'Photo check', 'Orders with a missing photo, or the same photo used on different orders.', body, { onOpen: load });
+  const close = h('button', { type: 'button', class: 'btn primary', text: 'Close' });
+  const dlg = dialog('Photo check', [body], [close], 'wide');
+  close.onclick = () => dlg.close();
+  load();
 }
 
 // ------------------------------------------------------------------ order details + timeline
@@ -428,7 +368,7 @@ async function openOrderDetail(slNo) {
           h('span', { class: 'tl-field', text: c.field + ': ' }), c.from ? h('span', { class: 'tl-from', text: c.from }) : h('span', { class: 'tl-none', text: 'empty' }),
           ' → ', h('strong', { text: c.to == null ? 'cleared' : c.to })))) : null)));
     body.replaceChildren(
-      h('div', { class: 'row', style: 'gap:8px;margin-bottom:12px' }, h('span', { class: 'pill' + (o.is_cancelled ? ' off' : ''), text: o.stage }),
+      h('div', { class: 'row', style: 'gap:8px;margin-bottom:12px' }, stagePill(o.stage),
         o.archived ? h('span', { class: 'pill warn', text: 'Archived' }) : null),
       h('dl', { class: 'detail-grid' }, fields.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v || '–' })])),
       h('h3', { class: 'tl-title', text: 'Order timeline' }),

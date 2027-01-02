@@ -78,18 +78,23 @@ def test_menu_home_and_the_alt_keys(boss, base_url):
     expect(boss.locator("main")).not_to_contain_text("null")
     expect(boss.locator(".vs-item")).to_have_count(9)
     boss.keyboard.press("Alt+2")
-    expect(boss.locator(".module-tabs .subtab").first).to_have_text("Overview")
+    expect(boss.locator(".vs-sub")).to_have_text(["Overview", "All orders"])
     expect(boss).to_have_url(base_url + "#dashboard/overview")
+    expect(boss.locator(".vs-sub.on")).to_have_text("Overview")
     expect(boss.locator(".vs-item.on")).to_contain_text("Dashboard")
-    boss.locator(".module-tabs .subtab").first.press("ArrowRight")
+    boss.locator(".vs-sub", has_text="All orders").press("Enter")
     expect(boss).to_have_url(base_url + "#dashboard/orders")
-    expect(boss.locator(".module-tabs .subtab", has_text="All orders")).to_be_focused()
+    expect(boss.locator(".vs-sub.on")).to_have_text("All orders")
     boss.keyboard.press("Alt+0")
     expect(boss.locator("#panel table")).to_be_visible(timeout=8000)
+    expect(boss.locator(".vs-sub")).to_have_count(0)
+    boss.locator(".module-tabs .subtab").first.press("ArrowRight")
+    expect(boss.locator(".module-tabs .subtab", has_text="Dropdown values")).to_be_focused()
+    boss.go_back()
     boss.go_back()
     expect(boss.locator(".vs-item.on")).to_contain_text("Dashboard")
     boss.reload()  # a refresh stays on the same screen
-    expect(boss.locator(".module-tabs .subtab[aria-selected=true]")).to_have_text("All orders", timeout=8000)
+    expect(boss.locator(".vs-sub.on")).to_have_text("All orders", timeout=8000)
     boss.keyboard.press("Alt+4")
     expect(boss.locator("#vsToast")).to_contain_text("nothing for you on Alt 4")
     boss.keyboard.press("F1")
@@ -121,6 +126,32 @@ def test_home_shuts_its_list_shows_figures_and_what_is_left_to_redesign(boss, ba
     boss.locator("dialog a.vs-rev", has_text="Weekly off").click()  # a locked screen still opens
     expect(boss).to_have_url(base_url + "#setup/schedule")
     expect(boss.locator(".module-tabs .vs-lock")).to_have_count(8)
+
+
+def test_the_overview_leads_to_the_orders_behind_it(boss, base_url):
+    dc = _new_order(boss, base_url)
+    boss.goto(base_url + "#dashboard/overview")
+    expect(boss.locator(".journey li").first).to_contain_text("Orders placed", timeout=8000)
+    for chart in ("#pace .line", "#channels .ring circle", "#areas .hbar", "#waiting .stack-row"):
+        expect(boss.locator(chart).first).to_be_attached()
+    boss.locator("#areas .hbar").first.press("Enter")  # a bar: the orders it stands for
+    expect(boss.locator("dialog .note").first).to_contain_text("order", timeout=8000)
+    boss.keyboard.press("Escape")
+    boss.locator(".stack-track button").first.press("Enter")  # a part of a bar: the orders in it
+    expect(boss.locator("dialog .note").first).to_contain_text("order", timeout=8000)
+    boss.keyboard.press("Escape")
+    chart = boss.locator(".lines")
+    chart.press("End")  # the last day, read out without a mouse
+    expect(boss.locator("#tip")).to_contain_text("placed")
+    chart.press("Enter")
+    expect(boss.locator("dialog")).to_contain_text(dc, timeout=8000)
+    boss.keyboard.press("Escape")
+    boss.locator("#paceTable").press("Enter")
+    expect(boss.locator("#pace table tbody tr")).to_have_count(30)
+    waiting = boss.locator("#ovWaiting h2").inner_text().split()[0]
+    boss.click("#ovAllOpen")
+    expect(boss.locator("#f_period")).to_have_value("any")
+    expect(boss.locator("#orderKpis .k-open b")).to_have_text(waiting, timeout=8000)
 
 
 def test_go_anywhere_opens_screens_and_orders(boss, base_url):
