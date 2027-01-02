@@ -15,7 +15,7 @@ from decimal import Decimal
 import pytest
 
 from app import config, doc_numbers, modcommon, o2d_screens
-from tests.conftest import bill_no
+from tests.conftest import _create_db, _drop_db, bill_no, run_migrations
 from tests.test_attendance import own
 from tests.test_decor import rpc
 from tests.test_modules import days  # noqa: F401  (fixture)
@@ -23,6 +23,15 @@ from tests.test_o2d_cashier import _cashier, _confirm, _received, _status
 from tests.test_o2d_screens import add, client, ensure_date, login, seed  # noqa: F401  (fixtures)
 from tests.test_salary_rules import _employee, _month
 from tests.test_sales_ui import PW, base_url, sync_api  # noqa: F401  (fixture)
+
+
+@pytest.fixture(scope="module")
+def migrated_db_url():
+    """A database of its own: these entries must not reach the tests of other files, nor theirs these figures."""
+    name, url = _create_db()
+    assert run_migrations(url) == 0, "migrations failed on a fresh database"
+    yield url
+    _drop_db(name)
 
 
 def _name(prefix: str) -> str:
