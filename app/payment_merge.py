@@ -123,20 +123,17 @@ LEFT JOIN fact_payment_txn bt ON bt.txn_key = p.bank_txn_key
 """
 
 
-def _num(v):
-    return None if v is None else float(v)
-
-
 def _item(r: dict) -> dict:
     return {"key": r["push_key"], "slNo": r["sl_no"], "kind": r["kind"], "status": r["status"],
             "date": mc.iso(r["txn_date"]) or "", "dcNo": r["dc_inv_no"] or "", "address": r["shipping_location"] or "",
             "paymentStatus": r["payment_status"] or "", "split": r["payments_split"] or "both",
-            "orderAmount": _num(r["order_amount"]), "company": r["company_name"] or "", "party": r["party_name"] or "",
+            "orderAmount": mc.num(r["order_amount"]),
+            "company": r["company_name"] or "", "party": r["party_name"] or "",
             "remarks": r["remarks"] or "", "cash": float(r["cash_amount"]), "bank": float(r["bank_amount"]),
             "pushedBy": r["pushed_by"] or "", "pushedAt": mc.iso(r["pushed_at"]) or "",
             "mergedBy": r["merged_by"] or "", "mergedAt": mc.iso(r["merged_at"]) or "",
             "alreadyMerged": r["merged_at"] is not None, "editedAfterMerge": bool(r["edited_after_merge"]),
-            "wasKind": r["merged_kind"] or "", "wasCash": _num(r["merged_cash"]), "wasBank": _num(r["merged_bank"]),
+            "wasKind": r["merged_kind"] or "", "wasCash": mc.num(r["merged_cash"]), "wasBank": mc.num(r["merged_bank"]),
             "txnNos": [n for n in (r["cash_txn_no"], r["bank_txn_no"]) if n]}
 
 

@@ -7,7 +7,7 @@ Everything is driven by settings, not code:
   - the delivery people come from the Delivered-by list under Setup > Dropdown values;
   - the table shows the same columns, in the same order, as the full order record.
 """
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
 from . import access, auth, config, db, roles, timeline
+from . import modcommon as mc
 
 router = APIRouter(prefix="/o2d/cartage", tags=["o2d-cartage"])
 IST = ZoneInfo("Asia/Kolkata")
@@ -86,25 +87,17 @@ def by_employee(rows: list[dict]) -> list[dict]:
     return out
 
 
-def _iso(v):
-    return v.isoformat() if isinstance(v, (date, datetime)) else v
-
-
-def _num(v):
-    return None if v is None else float(v)
-
-
 def _row(r: dict) -> dict:
     """The full order record, in reading order (plus the keys the screen needs)."""
     ist = lambda d: d.astimezone(IST).strftime("%Y-%m-%dT%H:%M") if d else ""  # noqa: E731
-    return {"slNo": r["sl_no"], "timestamp": ist(r["timestamp_created"]), "orderDate": _iso(r["order_received_date"]) or "",
-            "cartageOn": _iso(r.get("cartage_on")) or "", "orderVia": r["order_via"] or "", "shippingLocation": r["shipping_location"] or "", "dcNo": r["dc_inv_no"] or "",
+    return {"slNo": r["sl_no"], "timestamp": ist(r["timestamp_created"]), "orderDate": mc.iso(r["order_received_date"]) or "",
+            "cartageOn": mc.iso(r.get("cartage_on")) or "", "orderVia": r["order_via"] or "", "shippingLocation": r["shipping_location"] or "", "dcNo": r["dc_inv_no"] or "",
             "submissionType": r["submission_type"] or "", "remarks": r["detailed_remarks"] or "",
             "readyBy": r["ready_by"] or "", "colourMakingBy": r["colour_making_by"] or "",
             "deliveryStatus": r["delivery_status"] or "", "deliveredOn": ist(r["material_delivery_datetime"]),
-            "dateOfReceiving": _iso(r["date_of_receiving"]) or "", "paymentStatus": r["payment_status"] or "",
-            "amountReceived": _num(config.shown_amount(r["amount_received"], r.get("amount_effect"))), "deliveredBy": r["delivered_by_full"],
-            "deliveredByName": r["delivered_by"] or "", "cartage": _num(r["cartage"]),
+            "dateOfReceiving": mc.iso(r["date_of_receiving"]) or "", "paymentStatus": r["payment_status"] or "",
+            "amountReceived": mc.num(config.shown_amount(r["amount_received"], r.get("amount_effect"))), "deliveredBy": r["delivered_by_full"],
+            "deliveredByName": r["delivered_by"] or "", "cartage": mc.num(r["cartage"]),
             "lastUpdatedBy": r["last_updated_by"] or "", "lastUpdatedAt": ist(r["last_updated_at"]), "createdBy": r["created_by"] or ""}
 
 

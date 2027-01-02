@@ -56,6 +56,7 @@ function shiftDate(iso, days) {
 }
 
 // ------------------------------------------------------------------ state + API
+window.VT_PORTAL = true;      // ui/shell.js: this page draws the side menu itself
 const S = { token: sessionStorage.getItem('vt_token'), user: null, tab: 'dashboard', timer: null, tableView: {} };
 
 // A link may be an external https address or one of this app's own pages (a path such as /sales/).
@@ -92,6 +93,8 @@ function stopTimer() { if (S.timer) { clearInterval(S.timer); S.timer = null; } 
 function signOut(message) {
   stopTimer();
   S.token = null; S.user = null; S.view = null;
+  VTShell.stop();
+  if (location.hash) history.replaceState(null, '', location.pathname);      // the next person starts on Home
   sessionStorage.removeItem('vt_token');
   showLogin(message);
 }
@@ -163,7 +166,7 @@ function randomPassword() {
 function formDialog({ title, fields, submitLabel = 'Save', onSubmit, extraButtons = [], after = null }) {
   const inputs = {};
   const err = h('div', { class: 'msg error' });
-  const form = h('form', { novalidate: true });
+  const form = h('form', { class: 'kf', novalidate: true });      // kf: Enter goes to the next box, F2 saves (ui/shell.js)
   for (const f of fields) {
     let input;
     if (f.type === 'select') {
@@ -187,7 +190,7 @@ function formDialog({ title, fields, submitLabel = 'Save', onSubmit, extraButton
       : (f.hint ? h('div', { class: 'hint', text: f.hint }) : null);
     form.append(h('div', { class: 'field' }, f.type === 'checks' ? h('span', { class: 'lbl', text: f.label }) : label, input, extra));
   }
-  const submit = h('button', { type: 'submit', class: 'btn primary', text: submitLabel });
+  const submit = h('button', { type: 'submit', class: 'btn primary', 'data-save': true, title: 'F2', text: submitLabel });
   const cancel = h('button', { type: 'button', class: 'btn', text: 'Cancel' });
   if (after) form.append(after);   // extra content under the fields (e.g. the order's photos, each with a delete button)
   form.append(err);
@@ -303,6 +306,7 @@ async function route() {
     if (!S.user) S.user = await api('/auth/me');
   } catch { return showLogin(); }
   if (S.user.must_change_password) return showChangePassword(true);
+  readAddress();
   showPortal();
 }
 
@@ -313,16 +317,35 @@ function openAppLink(url) {
 }
 
 
-function topbar(onHome) {
-  const brand = h('div', { class: 'brand' }, h('div', { class: 'brand-mark', text: 'VT' }),
-    h('div', { class: 'brand-text' }, h('span', { class: 'name', text: 'Code Blue' }), h('span', { class: 'tag', text: 'Sales & Operations Portal' })));
+// The strip above every portal page: go anywhere, and the actions that work from any screen. The side menu beside it is ui/shell.js.
+function topbar() {
   return h('header', { class: 'topbar' },
-    onHome ? h('button', { class: 'brand brand-btn', title: 'Back to home', 'aria-label': 'Back to home', onclick: onHome }, ...brand.childNodes) : brand,
-    onHome ? h('button', { class: 'btn', id: 'homeBtn', text: '⌂ Home', onclick: onHome }) : null,
-    h('span', { class: 'who' }, S.user.display_name, h('span', { class: 'role-chip', text: S.user.role.replace('_', ' ') })),
-    h('button', { class: 'btn', text: 'Change password', onclick: () => showChangePassword(false) }),
-    h('button', { class: 'btn', text: 'Sign out', onclick: () => signOut() }));
+    h('button', { class: 'btn menu-btn', id: 'menuBtn', 'aria-label': 'Menu', onclick: () => VTShell.drawer(S.view, menuFoot) }, VTShell.icon('menu')),
+    h('button', { class: 'go', id: 'goBtn', onclick: VTShell.palette }, VTShell.icon('search'), h('span', { text: 'Go to a screen or an order' }), h('kbd', { text: 'Ctrl K' })),
+    VTShell.canOrder() ? h('button', { class: 'btn primary', id: 'newOrderBtn', onclick: VTShell.newOrder }, 'New order', h('kbd', { text: 'F8' })) : null,
+    h('button', { class: 'btn', id: 'keysBtn', onclick: VTShell.help }, 'Keys', h('kbd', { text: 'F1' })));
 }
+const menuFoot = () => [h('button', { type: 'button', text: 'Change password', onclick: () => { closeWindows(); showChangePassword(false); } }),
+  h('button', { type: 'button', text: 'Sign out', onclick: () => { closeWindows(); signOut(); } })];
+const closeWindows = () => document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+
+// ------------------------------------------------------------------ the address: /#dashboard/orders, /#setup/members, /#order/123
+// So Back works, a link can name a screen, and a refresh stays where you were.
+function readAddress() {
+  const [view, part] = location.hash.slice(1).split('/');
+  S.openOrder = view === 'order' && /^\d+$/.test(part || '') ? Number(part) : null;
+  if (S.openOrder) return;      // the order opens on top of the screen you are on
+  S.view = MODULES[view] ? view : 'home';
+  if (MODULES[view] && MODULES[view].sections.some(([id]) => id === part)) S[MODULES[view].stateKey] = part;
+}
+function writeAddress() {
+  const mod = MODULES[S.view];
+  const hash = mod ? '#' + S.view + '/' + S[mod.stateKey] : '';
+  if (location.hash === hash) return;
+  const replace = /^#(order\/|$)/.test(location.hash) && S.openOrder || location.hash === '#' + S.view;      // the same screen, written in full
+  history[replace ? 'replaceState' : 'pushState'](null, '', location.pathname + hash);
+}
+window.addEventListener('popstate', () => { if (S.user && S.go && document.querySelector('.shell')) { closeWindows(); readAddress(); S.go(S.view); } });
 
 // Home screen of big tiles, then modules, each with its own sub-tabs. A section may name the page that
 // switches it on (4th item); admins have every page, everyone else only the pages they were given.
@@ -332,10 +355,10 @@ const DASHBOARD_PAGE_KEYS = ['dashboard_overview', 'dashboard_orders'];
 const hasO2dScreen = () => !!S.user && (S.user.o2d_views || []).length > 0;  // the server lists the O2D screens this person may open
 
 const MODULES = {
-  dashboard: { title: 'Dashboard', icon: '📊', stateKey: 'dashTab', hideTitle: true,
+  dashboard: { title: 'Dashboard', stateKey: 'dashTab', hideTitle: true,
     sections: [['overview', 'Overview', (p) => renderDashboard(p), 'dashboard_overview'],
       ['orders', 'All orders', (p) => renderOrders(p), 'dashboard_orders']] },
-  setup: { title: 'Setup', icon: '⚙️', stateKey: 'setupTab',
+  setup: { title: 'Setup', stateKey: 'setupTab',
     sections: [['members', 'Members', (p) => renderMembers(p)],
       ['lists', 'Dropdown values', (p) => renderReconcile(p)], ['access', 'Access & permissions', (p) => renderAccessHub(p)],
       ['schedule', 'Weekly off', (p) => renderWeeklyOff(p)], ['modsettings', 'Module settings', (p) => renderModuleSettings(p)], ['whatsapp', 'WhatsApp', (p) => renderWhatsApp(p)],
@@ -353,21 +376,28 @@ function renderModule(body, key) {
   // Top-right of the tab row: each section may park its main action (Download / Export) here.
   const actions = h('div', { class: 'module-actions', id: 'moduleActions' });
   const openInner = () => {
-    stopTimer(); hideTip();
+    stopTimer(); hideTip(); writeAddress();
     actions.replaceChildren(); S.actionsSlot = actions;
     // A fresh panel per visit: a slow response from a section you already left writes into a detached node.
     const panel = h('div', { id: 'panel' });
     inner.replaceChildren(panel);
     secs.find(([id]) => id === S[mod.stateKey])[2](panel);
   };
+  const pick = (id) => { S[mod.stateKey] = id; drawBar(); openInner(); bar.querySelector('[aria-selected="true"]').focus({ preventScroll: true }); };
+  bar.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const at = secs.findIndex(([id]) => id === S[mod.stateKey]);
+    pick(secs[(at + (e.key === 'ArrowRight' ? 1 : -1) + secs.length) % secs.length][0]);
+  });
   const drawBar = () => bar.replaceChildren(...secs.map(([id, label]) => h('button', {
     class: 'subtab', role: 'tab', 'aria-selected': String(S[mod.stateKey] === id), text: label + (id === 'access' && S.pendingRequests ? ` (${S.pendingRequests})` : '') + (id === 'lists' && S.pendingLists ? ` (${S.pendingLists})` : ''),
-    onclick: () => { S[mod.stateKey] = id; drawBar(); openInner(); } })));
+    onclick: () => pick(id) })));
   S.redrawModuleBar = drawBar;
   document.documentElement.style.setProperty('--filters-h', '0px'); // only the orders list stacks filters under the tabs
   // Dashboard's tabs already say where you are, so its big title is dropped (kept for Setup).
   const head = h('div', { class: 'module-head' }, bar, actions);
-  body.append(mod.hideTitle ? h('h1', { class: 'sr-only', text: mod.title }) : h('h1', { class: 'module-title', text: mod.icon + ' ' + mod.title }),
+  body.append(mod.hideTitle ? h('h1', { class: 'sr-only', text: mod.title }) : h('h1', { class: 'module-title', text: mod.title }),
     head, inner);
   trackSticky(head, '--head-h');
   trackSticky(document.querySelector('.topbar'), '--topbar-h');
@@ -383,12 +413,15 @@ async function refreshPendingRequests() {
 
 async function showPortal() {
   let links = [];
-  try { links = await api('/links'); } catch { /* shown as empty */ }
+  try { [links] = await Promise.all([api('/links'), VTShell.load()]); } catch { /* shown without them */ }
   const admin = S.user.role === 'admin';
+  links = links.filter((l) => l.url !== '/sales/' && safeHttps(l.url));      // the O2D Portal has its own place in the menu
+  VTShell.setLinks(links);
   const go = async (view) => {
     S.view = view;
     if (view === 'home') { // pick up access granted (or taken away) since sign-in
-      try { S.user = await api('/auth/me'); } catch { /* keep what we have */ }
+      try { [S.user] = await Promise.all([api('/auth/me'), VTShell.load()]); } catch { /* keep what we have */ }
+      if (!S.user) return;
       await refreshPendingRequests();
     }
     draw();
@@ -398,50 +431,62 @@ async function showPortal() {
     const modules = { dashboard: canAny(DASHBOARD_PAGE_KEYS), setup: admin };
     if (!modules[S.view]) S.view = 'home';
     const main = h('main', { class: 'wrap' });
-    mount(topbar(S.view === 'home' ? null : () => go('home')), main);
-    if (S.view !== 'home') return renderModule(main, S.view);
-    const pending = S.pendingRequests || 0;
-    renderHome(main, links.filter((l) => l.url !== '/sales/'), (linkTiles) => [
-      modules.dashboard && appTile(MODULES.dashboard.icon, 'Dashboard', 'Open', () => go('dashboard'), 'tileDashboard'),
-      hasO2dScreen() && appTile('📋', 'O2D Portal', 'Open ↗', () => openAppLink('/sales/'), 'tileO2d'),
-      ...(S.user.modules || []).map((m) => appTile(m.icon, m.title, 'Open ↗', () => openAppLink(m.url), 'tile_' + m.key)),
-      ...linkTiles,
-      admin && appTile(MODULES.setup.icon, 'Setup', [pending ? `${pending} access request${pending === 1 ? '' : 's'}` : '', S.pendingLists ? `${S.pendingLists} new list value${S.pendingLists === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') ? [pending ? `${pending} access request${pending === 1 ? '' : 's'}` : '', S.pendingLists ? `${S.pendingLists} new list value${S.pendingLists === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') + ' waiting' : 'Open', () => go('setup'), 'tileSetup')]);
+    mount(h('div', { class: 'shell' }, VTShell.side(S.view, menuFoot()), h('div', { class: 'page' }, topbar(), main)));
+    if (S.view === 'home') { writeAddress(); renderHome(main, links); } else renderModule(main, S.view);
+    if (S.openOrder) { const n = S.openOrder; S.openOrder = null; openOrderDetail(n); }
   };
+  S.go = go;
   if (admin) await refreshPendingRequests();
   draw();
 }
 
-// Emoji chosen by keyword in the app's name, so a shop/godown/dispatch/receiving
-// tracker gets a sensible icon without admin having to pick one manually.
-function iconForApp(name) {
-  const n = (name || '').toLowerCase();
-  if (n.includes('dispatch')) return '🚚';
-  if (n.includes('receiv')) return '📥';
-  if (n.includes('godown') || n.includes('warehouse') || n.includes('stock')) return '📦';
-  if (n.includes('shop')) return '🧾';
-  if (n.includes('o2d') || n.includes('sales') || n.includes('order') || n.includes('track')) return '📋';
-  if (n.includes('report') || n.includes('dashboard')) return '📊';
-  return '🔗';
+// Where the menu, the search and the shortcuts go: the portal shows its own screens itself, anything else is another page.
+function openHere(url) {
+  if (url !== '/' && !url.startsWith('/#')) return false;
+  const [view, part] = url.slice(2).split('/');
+  closeWindows();
+  if (view === 'order') { openOrderDetail(Number(part)); return true; }
+  if (part) S[MODULES[view].stateKey] = part;
+  S.go(view || 'home');
+  return true;
 }
+VTShell.start({ open: openHere, extra: [{ title: 'Change password', note: 'Your account', run: () => showChangePassword(false) },
+  { title: 'Sign out', note: 'Your account', run: () => signOut() }] });
 
-function appTile(icon, name, hint, onclick, id) {
-  return h('button', { class: 'app-tile', id, onclick },
-    h('span', { class: 'icon-circle', text: icon }), h('strong', { text: name }), h('span', { text: hint }));
+// One card on Home. The colour is the module's own, and the same in every place it is named.
+function appTile(key, name, note, url, id, iconName) {
+  return h('a', { class: 'app-tile', id, href: url, 'data-module': key, onclick: (e) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return;      // a new tab stays a new tab
+    e.preventDefault(); VTShell.open(url);
+  } }, h('span', { class: 'tile-head' }, VTShell.icon(iconName, 22)), h('strong', { text: name }), h('span', { class: 'tile-note', text: note }));
 }
-function renderHome(body, links, extra) {
-  const linkTiles = links.map((l) => {
-    const url = safeHttps(l.url);
-    return url && appTile(iconForApp(l.name), l.name, 'Open ↗', () => openAppLink(url));
-  });
-  const tiles = (extra ? extra(linkTiles) : linkTiles).filter(Boolean);
-  if (!tiles.length) return body.append(h('div', { class: 'home-wrap' }, h('div', { class: 'home-inner' }, noAccessCard())));
-  body.append(h('div', { class: 'home-wrap' }, h('div', { class: 'home-inner' },
-    h('h1', { text: 'Welcome, ' + S.user.display_name }),
-    h('p', { class: 'note', text: 'Choose where to go' }),
-    h('div', { class: 'apps' }, ...tiles),
-    S.user.role === 'admin' ? null : h('p', { class: 'note', style: 'margin-top:18px' },
-      'Need something that is not here? ', h('button', { class: 'linklike', id: 'requestMoreBtn', text: 'Request access', onclick: () => openAccessRequest() })))));
+const TILE_IDS = { dashboard: 'tileDashboard', o2d: 'tileO2d', setup: 'tileSetup' };
+function setupNote(fallback) {
+  const waiting = [S.pendingRequests && `${S.pendingRequests} access request${S.pendingRequests === 1 ? '' : 's'}`,
+    S.pendingLists && `${S.pendingLists} new list value${S.pendingLists === 1 ? '' : 's'}`].filter(Boolean);
+  return waiting.length ? waiting.join(' · ') + ' waiting' : fallback;
+}
+function renderHome(body, links) {
+  const tiles = VTShell.menu().filter((m) => m.key !== 'home').map((m) =>
+    appTile(m.key, m.title, m.key === 'setup' ? setupNote(m.note) : m.note, m.url, TILE_IDS[m.key] || 'tile_' + m.key, m.icon))
+    .concat(links.map((l) => appTile('link', l.name, 'Opens another page', safeHttps(l.url), null, 'link')));
+  if (!tiles.length) return body.append(noAccessCard());
+  const needs = h('div', { id: 'needs' }, h('p', { class: 'note need-none', text: 'Looking…' }));
+  body.append(h('header', { class: 'home-head' }, h('h1', { text: 'Hello, ' + S.user.display_name }),
+    h('p', { class: 'note', text: new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' }) })),
+  h('section', { class: 'card needs-card' }, h('h2', { text: 'Needs you today' }), needs),
+  h('section', { class: 'apps', 'aria-label': 'Modules' }, ...tiles),
+  S.user.role === 'admin' ? '' : h('p', { class: 'note' },
+    'Need something that is not here? ', h('button', { class: 'linklike', id: 'requestMoreBtn', text: 'Request access', onclick: () => openAccessRequest() })));
+  drawNeeds(needs);
+}
+// What waits for this person: worked out by the server (/app/home) with the same rules as the screens themselves.
+async function drawNeeds(box) {
+  const none = (text) => box.replaceChildren(h('p', { class: 'note need-none', text }));
+  let list;
+  try { list = (await api('/app/home')).needs; } catch { return none('This list could not be loaded just now.'); }
+  if (!list.length) return none('Nothing is waiting for you.');
+  box.replaceChildren(...list.map((n) => VTShell.link(n.url, 'need', {}, h('strong', { text: fmtInt(n.count) }), h('span', { text: n.text }), h('span', { class: 'need-open', text: 'Open' }))));
 }
 
 // ------------------------------------------------------------------ no access / request access

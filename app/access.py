@@ -8,10 +8,10 @@ Opening a page is not the same as editing through it: what a person may see and 
 screens still follows their role's rules (roles.py and Setup > Permissions).
 """
 from fastapi import APIRouter, Depends, HTTPException
-from psycopg2.extras import Json
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import auth, db, roles
+from . import modcommon as mc
 
 # The screens of the O2D app, in the order the "View as" switcher lists them. This is the ONE place that names them:
 # the page switch in Setup > Access, the switcher, the screen titles and the home tile all come from here.
@@ -329,10 +329,7 @@ ANY_LOGGED_IN = auth.require_roles(*roles.ALL_ROLES)
 ADMIN = auth.require_roles("admin")
 
 
-def _audit(cur, admin, action, target=None, details=None):
-    cur.execute("INSERT INTO admin_audit_log (admin_user_key, admin_username, action, target, details) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (admin["user_key"], admin["username"], action, target, Json(details) if details else None))
+_audit = mc.audit
 
 
 # ------------------------------------------------------------------ for every signed-in person

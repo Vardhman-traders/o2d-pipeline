@@ -1,0 +1,70 @@
+/* The common structure of every screen: side menu, "Go anywhere", keys and short messages. All names start with vs- and every rule
+   is written out in full, so this file can sit on the pages that are not rebuilt yet without changing them. */
+:root { --vs-ink: #14202e; --vs-mut: #566373; --vs-line: #dde3e9; --vs-ctl: #b9c4ce; --vs-blue: #1d5bd8; --vs-navy: #10263d;
+  --vs-font: 'Anek Latin', 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif; }
+
+/* ---------- side menu ---------- */
+.vs-side { box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; width: 244px; height: 100vh; height: 100dvh; padding: 16px 12px;
+  overflow-y: auto; background: var(--vs-navy); color: #c3d0dd; font: 500 15.5px/1.3 var(--vs-font); text-align: left; }
+.vs-side .vs-brand { display: flex; align-items: center; gap: 10px; padding: 0 10px 12px; color: #fff; font-size: 18px; font-weight: 700; }
+.vs-side .vs-brand b { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: #fff; color: var(--vs-navy); font-size: 15px; }
+.vs-side small { padding: 12px 12px 4px; color: #8fa3b7; font-size: 13px; font-weight: 500; }
+.vs-side a.vs-item { box-sizing: border-box; display: flex; flex: none; align-items: center; gap: 11px; min-height: 40px; padding: 4px 12px; border-radius: 8px;
+  color: #c3d0dd; text-decoration: none; }
+.vs-side a.vs-item:hover { background: #1a3551; }
+.vs-side a.vs-item.on { background: #234466; color: #fff; font-weight: 600; }
+.vs-side a.vs-item svg { flex: none; }
+.vs-side a.vs-item .vs-kbd { margin-left: auto; padding: 0; border: 0; background: none; color: #8fa3b7; font-weight: 500; }
+.vs-side a:focus-visible, .vs-side button:focus-visible { outline: 3px solid #f2b84b; outline-offset: 1px; }
+.vs-side .vs-who { margin-top: auto; padding: 14px 12px 4px; font-size: 14px; }
+.vs-side .vs-name { color: #fff; font-weight: 600; }
+.vs-side .vs-role { text-transform: capitalize; }
+.vs-side .vs-who button { display: block; padding: 6px 0; border: 0; background: none; color: #fff; font: inherit; text-decoration: underline; cursor: pointer; }
+.vs-kbd { display: inline-block; padding: 0 6px; border: 1px solid var(--vs-ctl); border-bottom-width: 2px; border-radius: 5px; background: #fff; color: var(--vs-ink);
+  font: 600 13px/1.5 var(--vs-font); white-space: nowrap; }
+
+/* ---------- windows ---------- */
+dialog.vs-dialog { box-sizing: border-box; width: min(560px, calc(100vw - 24px)); max-width: none; max-height: 88vh; margin: auto; padding: 0; overflow: auto; border: 0;
+  border-radius: 12px; background: #fff; color: var(--vs-ink); color-scheme: light; font: 400 16px/1.4 var(--vs-font); text-align: left; box-shadow: 0 20px 60px #10263d55; }
+dialog.vs-dialog::backdrop { background: #10263d88; backdrop-filter: none; }
+dialog.vs-dialog .vs-pad { padding: 18px 20px; }
+dialog.vs-dialog .vs-h { margin: 0 0 12px; color: var(--vs-ink); font: 700 20px/1.2 var(--vs-font); }
+dialog.vs-dialog .vs-p { margin: 0; color: var(--vs-mut); font: 400 15px/1.4 var(--vs-font); }
+dialog.vs-dialog .vs-acts { display: flex; gap: 10px; margin-top: 18px; }
+dialog.vs-dialog .vs-btn { min-height: 44px; padding: 0 16px; border: 1px solid var(--vs-ctl); border-radius: 8px; background: #fff; color: var(--vs-ink); font: 600 16px/1.2 var(--vs-font);
+  cursor: pointer; }
+dialog.vs-dialog .vs-btn.vs-primary { border-color: var(--vs-blue); background: var(--vs-blue); color: #fff; }
+dialog.vs-dialog .vs-btn:focus-visible { outline: 3px solid #f2b84b; outline-offset: 1px; }
+dialog.vs-dialog.vs-drawer { width: 260px; max-height: none; height: 100vh; height: 100dvh; margin: 0; border-radius: 0; background: var(--vs-navy); }
+dialog.vs-dialog.vs-drawer .vs-side { width: 100%; }
+
+/* ---------- go anywhere ---------- */
+dialog.vs-dialog.vs-palette { margin-top: 9vh; overflow: hidden; }
+dialog.vs-dialog .vs-label { display: block; margin: 0 0 6px; color: #3f4c5a; font: 600 14px/1.3 var(--vs-font); }
+dialog.vs-dialog input.vs-input { box-sizing: border-box; width: 100%; min-height: 46px; padding: 0 12px; border: 1px solid var(--vs-ctl); border-radius: 8px; background: #fff;
+  color: var(--vs-ink); font: 400 17px/1.3 var(--vs-font); box-shadow: none; }
+dialog.vs-dialog input.vs-input:focus { border-color: var(--vs-blue); outline: 2px solid var(--vs-blue); outline-offset: 0; }
+dialog.vs-dialog .vs-list { max-height: 56vh; margin-top: 10px; overflow-y: auto; }
+dialog.vs-dialog .vs-row { display: flex; justify-content: space-between; gap: 18px; padding: 9px 12px; border-radius: 7px; cursor: pointer; }
+dialog.vs-dialog .vs-row:hover { background: #f0f4fa; }
+dialog.vs-dialog .vs-row.on { background: var(--vs-blue); color: #fff; }
+dialog.vs-dialog .vs-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+dialog.vs-dialog .vs-n { flex: none; max-width: 48%; overflow: hidden; color: var(--vs-mut); font-size: 14px; line-height: 1.6; text-overflow: ellipsis; white-space: nowrap; }
+dialog.vs-dialog .vs-row.on .vs-n { color: #fff; }
+dialog.vs-dialog .vs-info:not(:empty) { padding: 8px 12px 0; }
+dialog.vs-dialog .vs-keyrow { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; align-items: center; padding: 6px 0; border-top: 1px solid #e6eaee; }
+dialog.vs-dialog .vs-keyrow:first-child { border-top: 0; }
+dialog.vs-dialog .vs-keyrow .vs-kbd { justify-self: start; }
+
+/* ---------- messages, and the Menu button on the pages not rebuilt yet ---------- */
+.vs-toast { position: fixed; left: 50%; bottom: 26px; z-index: 2000; max-width: 92vw; padding: 13px 20px; transform: translateX(-50%); border-radius: 10px; background: var(--vs-navy);
+  color: #fff; font: 600 16px/1.3 var(--vs-font); }
+.vs-toast:empty { display: none; }
+button.vs-open { flex: none; box-sizing: border-box; min-height: 0; margin: 0 6px 0 0; padding: 6px 12px; border: 1px solid #ffffff55; border-radius: 8px; background: var(--vs-navy); color: #fff;
+  font: 600 13px/1.3 var(--vs-font); white-space: nowrap; cursor: pointer; }
+.vs-pair { display: inline-flex; flex: none; align-items: center; }
+@media (max-width: 1440px) { .vs-pair .vs-word { display: none; } }      /* old pages' bars have no room to spare */
+button.vs-open:hover { background: #234466; }
+button.vs-open.vs-float { position: fixed; left: 10px; bottom: 52px; z-index: 900; }
+@media (max-width: 720px) { .vs-side .vs-kbd { display: none; } }
+@media print { .vs-toast, button.vs-open { display: none; } }

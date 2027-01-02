@@ -1,9 +1,10 @@
-"""Small helpers shared by the Payments, Delegation and Purchase modules."""
+"""Small helpers every module shares. A rule that two modules need lives here once."""
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from psycopg2 import errors as pgerr
+from psycopg2.extras import Json
 
 from . import config
 
@@ -40,6 +41,14 @@ def iso(v):
 
 def num(v) -> float | None:
     return None if v is None else float(v)
+
+
+def audit(cur, user, action: str, target=None, details: dict | None = None) -> None:
+    """One line in the admin activity log: who did what to which record, with the values before and after."""
+    cur.execute("INSERT INTO admin_audit_log (admin_user_key, admin_username, action, target, details) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (user["user_key"], user["username"], action, None if target is None else str(target),
+                 Json(details) if details else None))
 
 
 def int_setting(key: str, default: int) -> int:

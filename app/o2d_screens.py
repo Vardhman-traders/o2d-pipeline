@@ -24,6 +24,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import access, attachments, auth, config, db, doc_numbers, roles, timeline, whatsapp
+from . import modcommon as mc
 
 log = logging.getLogger("o2d")
 router = APIRouter(prefix="/o2d", tags=["o2d"])
@@ -62,8 +63,7 @@ MAX_BULK = 100       # most orders one "Mark done" may save at once
 UNKNOWN_VALUE = "Unknown dropdown value selected. Please refresh and try again."
 
 # ------------------------------------------------------------------ helpers
-def today_ist() -> date:
-    return datetime.now(IST).date()
+today_ist = mc.today_ist
 
 
 def dashboard_window(today: date | None = None, off_days: set[int] | None = None) -> list[str]:
@@ -269,6 +269,41 @@ def _open_then_closed(user, where: str, open_order: str) -> list[dict]:
         return [map_order(r) for r in cur.fetchall()]
 
 
+def waiting_counts(user) -> dict[str, int]:
+    """How many orders wait on each O2D work screen (view -> number), by the screens' own "pending" rules."""
+    from . import main
+    vis_sql, vis_params = roles.visibility(user)
+    with db.cursor() as cur:
+        db.plan_cheaply(cur)
+        cur.execute(main.ORDER_SELECT + f" WHERE {vis_sql} AND {roles.NOT_CANCELLED} "
+                    f"AND (NOT {roles._CLOSED} OR o.delivery_status_key IS NULL)",
+                    vis_params)
+        orders = [map_order(r) for r in cur.fetchall()]
+    return {"godown": sum(awaiting_godown(o) for o in orders),
+            "shop_dispatch": sum(ready_for_dispatch(o, "shop") for o in orders),
+            "godown_dispatch": sum(ready_for_dispatch(o, "godown") for o in orders),
+            "receiving": sum(awaiting_receiving_godown(o) for o in orders)}
+
+
+def find_orders(user, text: str, limit: int = 8) -> list[dict]:
+    """Orders matching every word typed (bill number, address or Sl no), an exact bill number first. Only what this person may see."""
+    from . import main
+    words = text.split()[:6]
+    if not words:
+        return []
+    where, params = roles.visibility(user)
+    params = list(params)
+    for w in words:
+        like = "%" + re.sub(r"([\\%_])", r"\\\1", w) + "%"
+        where += " AND (o.dc_inv_no ILIKE %s OR o.shipping_location ILIKE %s OR o.sl_no::text = %s)"
+        params += [like, like, w]
+    with db.cursor() as cur:
+        cur.execute(main.ORDER_SELECT + f" WHERE {where} ORDER BY (lower(btrim(o.dc_inv_no)) = lower(%s)) DESC NULLS LAST, "
+                    "o.timestamp_created DESC, o.order_key DESC LIMIT %s", [*params, text.strip(), limit])
+        rows = cur.fetchall()
+    return [{**o, "stage": stage_of(r, o)} for r in rows for o in (map_order(r),)]
+
+
 def _screen_orders(user, screen: str) -> list[dict]:
     """The orders one screen lists (roles.screen_filter), chosen in the database so a long history can never push an open order out."""
     return _open_then_closed(user, roles.screen_filter(screen), "o.timestamp_created DESC")
@@ -339,6 +374,13 @@ def under_processing(o: dict) -> bool:
     Company), to the shop (Dispatch for Shop) or a sales return (amount subtracted) - means it has left the godown's work, so it
     is removed from this box (it shows on the screen it was sent to)."""
     return _side(o) == "stay" and o.get("amountEffect") != "subtract" and not _delivered(o)
+
+
+def stage_of(r: dict, o: dict) -> str:
+    """The order's stage in words, the same rule as v_orders. r = DB row, o = map_order(r)."""
+    return ("Cancelled" if r["is_cancelled"] or _is_cancelled_type(o)
+            else "Awaiting godown" if not r["delivery_status_key"]
+            else "Awaiting dispatch" if not _delivered(o) else "Awaiting receiving" if not _received(o) else "Closed")
 
 
 def is_closed(o: dict) -> bool:
@@ -645,9 +687,7 @@ def search_orders(date_: date | None = Query(default=None, alias="date"),
     found = []
     for r in rows:
         o = map_order(r)
-        # the same stage rule as v_orders, so a search result reads like the Overview's order details
-        o["stage"] = ("Cancelled" if r["is_cancelled"] or _is_cancelled_type(o) else "Awaiting godown" if not r["delivery_status_key"]
-                      else "Awaiting dispatch" if not _delivered(o) else "Awaiting receiving" if not _received(o) else "Closed")
+        o["stage"] = stage_of(r, o)
         found.append(o)
     _with_photos(found)
     return {"ok": True, "results": found}

@@ -414,3 +414,34 @@ entries:
     what: A mistyped huge bill number is answered at once instead of hanging the order screen
     speed: fast
     tests: [tests/test_doc_numbers.py::test_entry_advice_for_a_mistyped_huge_number_is_instant]
+  - id: SHELL-1
+    what: Common structure - one menu, Home and search for every screen, showing only what a person's rights open; Home counts what the screens list
+    speed: fast
+    tests:
+      - tests/test_shell.py::test_every_module_is_in_the_menu_once_with_a_key_of_its_own
+      - tests/test_shell.py::test_every_address_in_the_menu_is_a_page
+      - tests/test_shell.py::test_the_menu_shows_only_what_the_person_may_open
+      - tests/test_shell.py::test_the_common_addresses_need_a_sign_in
+      - tests/test_shell.py::test_home_counts_what_the_screens_list
+      - tests/test_shell.py::test_home_counts_payments_tasks_and_checklists
+      - tests/test_shell.py::test_home_lists_people_asking_for_access_and_punches_like_their_screens
+      - tests/test_shell.py::test_view_only_work_is_not_asked_of_a_person
+      - tests/test_shell.py::test_one_broken_count_does_not_take_home_away
+      - tests/test_shell.py::test_search_finds_an_order_by_number_and_by_address
+      - tests/test_shell.py::test_an_exact_bill_number_comes_first
+      - tests/test_shell.py::test_shared_helpers_have_one_copy
+  - id: SHELL-2
+    what: Common structure in the browser - side menu, Ctrl+K, Alt keys, F1, F2, F8, Enter; the same on pages not rebuilt yet; nothing half typed is lost
+    speed: slow
+    tests:
+      - tests/test_shell_ui.py::test_menu_home_and_the_alt_keys
+      - tests/test_shell_ui.py::test_go_anywhere_opens_screens_and_orders
+      - tests/test_shell_ui.py::test_a_form_is_filled_and_saved_without_the_mouse
+      - tests/test_shell_ui.py::test_arrows_move_in_the_order_list_and_enter_opens
+      - tests/test_shell_ui.py::test_pages_not_rebuilt_yet_open_on_the_right_part
+      - tests/test_shell_ui.py::test_half_typed_order_is_not_lost_to_a_shortcut
+      - tests/test_shell_ui.py::test_the_godown_on_a_phone
+      - tests/test_shell_ui.py::test_the_hidden_keys_still_reach_the_server
+      - tests/test_shell_ui.py::test_the_menu_button_fits_in_the_order_screens_bar
+      - tests/test_shell_ui.py::test_a_key_pressed_before_the_menu_has_loaded_is_not_lost
+      - tests/test_shell_ui.py::test_signing_out_leaves_no_menu_behind

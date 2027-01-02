@@ -132,8 +132,7 @@ def _need_open_client(cur, who, code) -> dict:
 
 def _audit(cur, user, action: str, target, details: dict) -> None:
     """Who changed or removed which money row, with the values before and after (same log as the other admin actions)."""
-    cur.execute("INSERT INTO admin_audit_log (admin_user_key, admin_username, action, target, details) VALUES (%s, %s, %s, %s, %s)",
-                (user["user_key"], user["username"], action, str(target), Json(details)))
+    mc.audit(cur, user, action, target, details)
 
 
 def _mode_key(cur, name) -> int | None:

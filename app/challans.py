@@ -7,7 +7,6 @@ date the challan is for and optionally its number; the list shows the picture wi
   - an admin may edit (date, number, note, replace the file) and delete any challan; the person who uploaded one may edit their own (never delete);
     every edit and delete is written to the audit log.
 """
-from psycopg2.extras import Json
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
@@ -109,8 +108,7 @@ def _drop_file(attachment_key: int, object_key: str) -> None:
 
 
 def _audit(cur, user, action: str, key: int, details: dict) -> None:
-    cur.execute("INSERT INTO admin_audit_log (admin_user_key, admin_username, action, target, details) VALUES (%s, %s, %s, %s, %s)",
-                (user["user_key"], user["username"], action, f"challan {key}", Json(details)))
+    mc.audit(cur, user, action, f"challan {key}", details)
 
 
 @router.put("/{key}")

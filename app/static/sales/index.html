@@ -4,6 +4,8 @@
 <base target="_top">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Code Blue - Sales Portal</title>
+<link rel="stylesheet" href="../ui/shell.css">
+<script src="../ui/shell.js"></script>
 <script src="api.js"></script>
 <style>
   :root {
@@ -41,6 +43,7 @@
   .topbar { padding-left: max(24px, calc((100% - var(--page-w, 1100px)) / 2 + 22px)); padding-right: max(24px, calc((100% - var(--page-w, 1100px)) / 2 + 22px)); }
   .wrap { max-width: var(--page-w, 1100px); }
   #adminViewSwitcher { width: auto; }
+  @media (max-width: 1340px) { .topbar { padding-left: 12px; padding-right: 12px; } .topbar > div:not(#topbar_searchResults) { gap: 7px !important; } }
   .ov-filters { padding: 14px 18px 6px; margin-bottom: 14px; }
   .ov-row { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-bottom: 10px; }
   .ov-label { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); min-width: 64px; }
@@ -360,7 +363,7 @@
     <h1><span class="badge">VT</span> <span id="roleTitle"></span></h1>
     <div style="display:flex;align-items:center;gap:14px;">
       <!-- Admin only: back to the main portal, and view as the overview or any of the 5 operating screens -->
-      <button id="backToPortalBtn" class="btn-home" style="display:none;" onclick="window.location.href='/'">⌂ Back to Portal</button>
+      <button id="backToPortalBtn" class="btn-home" style="display:none;" title="Back to the portal home" onclick="window.location.href='/'">⌂ Home</button>
       <select id="adminViewSwitcher" style="display:none;height:28px;border-radius:6px;border:none;font-size:12px;font-weight:600;padding:0 6px;" onchange="adminSwitchView(this.value)">
       </select>
       <!-- Search bar -->

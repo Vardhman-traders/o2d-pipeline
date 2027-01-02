@@ -8,10 +8,10 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from psycopg2 import errors as pgerr
-from psycopg2.extras import Json
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import access, auth, config, dashboard, db, roles, timeline
+from . import modcommon as mc
 
 ADMIN = auth.require_roles("admin")
 ANY_LOGGED_IN = auth.require_roles(*roles.ALL_ROLES)
@@ -23,10 +23,7 @@ USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,39}$")
 MAX_EXPORT_DAYS = 400
 
 
-def audit(cur, admin, action, target=None, details=None):
-    cur.execute("INSERT INTO admin_audit_log (admin_user_key, admin_username, action, target, details) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (admin["user_key"], admin["username"], action, target, Json(details) if details else None))
+audit = mc.audit
 
 
 # ------------------------------------------------------------------ members

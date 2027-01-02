@@ -685,6 +685,17 @@ def _reason_text(flags: str, status: str, score) -> str:
     return "; ".join(parts)
 
 
+def waiting_punch_reviews(days: int = 14) -> int:
+    """How many flagged punches of the last `days` days nobody has looked at yet (the number on Home)."""
+    with db.cursor() as cur:
+        cur.execute("SELECT c.flags FROM att_punch_check c "
+                    "JOIN fact_attendance a ON a.attendance_key = c.attendance_key "
+                    "WHERE c.flags <> '' AND c.review_result IS NULL AND a.work_date >= %s",
+                    (mc.today_ist() - timedelta(days=days),))
+        rules = Rules()
+        return sum(1 for r in cur.fetchall() if _real_flags(r["flags"], rules))
+
+
 def get_punch_reviews(user, days=14):
     """Punches that were flagged in the last `days` days: not yet looked at first, then the ones already decided."""
     try:

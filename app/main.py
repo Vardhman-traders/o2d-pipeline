@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import (access, admin, admin_tools, attachments, auth, challans, checklist, config, db, delegation, expenses, module_admin, o2d_cartage,
                o2d_cashier, o2d_reports, o2d_screens, payment_merge, payments, purchase, decor, attendance, attendance_pdf, doc_check, reconcile, roles, data_tools,
-               timeline, doc_numbers, whatsapp, daily_reports, notify, vault_delete, vault_export)
+               timeline, doc_numbers, whatsapp, daily_reports, notify, shell, vault_delete, vault_export)
 
 
 @asynccontextmanager
@@ -69,7 +69,7 @@ async def security_headers(request, call_next):
     path = request.url.path
     response.headers["Content-Security-Policy"] = (CSP_MODULE if path.startswith(MODULE_PATHS) else
                                                    CSP_INLINE if path.startswith("/sales") else CSP)
-    if request.url.path.startswith(("/auth", "/admin", "/access", "/orders", "/lookups", "/people", "/links",
+    if request.url.path.startswith(("/app/", "/auth", "/admin", "/access", "/orders", "/lookups", "/people", "/links",
                                     "/o2d", "/sales", "/payments", "/delegation", "/checklist", "/purchase", "/decor", "/attendance")):
         response.headers["Cache-Control"] = "no-store"
     elif request.url.path.endswith((".js", ".css")):
@@ -620,6 +620,7 @@ if vault_export.enabled():   # off unless VAULT_EXPORT_ENABLED=1 and fully confi
     app.include_router(vault_export.router)
     if vault_delete.enabled():   # a second, separate switch (VAULT_DELETE_ENABLED=1) for the guarded delete
         app.include_router(vault_delete.router)
+app.include_router(shell.router)
 app.include_router(access.router)
 app.include_router(access.public_router)
 app.include_router(admin.public_router)
