@@ -64,7 +64,7 @@ function pickBox({ id, options = [], free = false, placeholder = '', onPick = nu
 // ------------------------------------------------------------------ the order form
 // kind: 'new', 'edit' (order = the order as the Shop screen lists it) or 'missing' (preset = { dcNo, orderRcvdDate, typeOfSubmission, billSeries }).
 // lists: /o2d/order-form. The server checks everything again; what is checked here only saves a round trip.
-function orderForm({ kind, id, lists, order = null, preset = null, onSaved }) {
+function orderForm({ kind, id, lists, order = null, preset = null, bar = false, onSaved }) {
   const edit = kind === 'edit', say = h('p', { class: 'entry-msg', role: 'alert' });
   const date = h('input', { type: 'date', id: id + '_date', required: true });
   const via = pickBox({ id: id + '_via', label: 'Order received through', options: lists.orderVia, placeholder: 'Type a letter' });
@@ -77,14 +77,18 @@ function orderForm({ kind, id, lists, order = null, preset = null, onSaved }) {
   const paid = pickBox({ id: id + '_paid', label: 'Advance paid by', options: lists.advanceMode, placeholder: 'Type a letter' });
   const numberNote = h('div', { class: 'entry-note', id: id + '_noNote', role: 'status' }), advanceNote = h('div', { class: 'entry-note' });
   no.setAttribute('aria-describedby', numberNote.id);
-  const box = (cls, label, input, node, need, note) => h('div', { class: 'field ' + cls }, h('label', { for: input.id }, label, need ? h('span', { class: 'need-star', 'aria-hidden': 'true', text: ' *' }) : null), node || input, note);
-  const billBox = box('e2', 'Challan or invoice', bill.input, bill.node, true);
+  // The label line also carries the box's own note, so a hint never pushes the page down.
+  const box = (cls, label, input, node, need, note) => h('div', { class: 'field ' + cls }, h('div', { class: 'entry-label' }, h('label', { for: input.id }, label, need ? h('span', { class: 'need-star', 'aria-hidden': 'true', text: ' *' }) : null), note), node || input);
+  const billBox = box('w2', 'Challan or invoice', bill.input, bill.node, true), paidBox = box('w2', 'Paid by', paid.input, paid.node, true), dateBox = box('w3', 'Order date', date, null, true);
   const save = h('button', { type: 'submit', class: 'btn primary', 'data-save': true, id: id + '_save' }, edit ? 'Save changes' : 'Save order', h('kbd', { text: 'F2' }));
   const clear = kind === 'new' ? h('button', { type: 'button', class: 'btn', id: id + '_clear', text: 'Clear', onclick: () => { reset(); focus(); } }) : null;
-  const form = h('form', { class: 'kf entry', id, novalidate: true, autocomplete: 'off', 'data-new-order': kind === 'new' },
-    h('div', { class: 'entry-grid' }, box('e2', 'Order date', date, null, true), box('e2', 'Received through', via.input, via.node, true), box('e4', 'Type of submission', type.input, type.node, true), billBox,
-      box('e2', 'DC / invoice no.', no, null, true, numberNote), box('e4', 'Address', address.input, address.node), box('e4', 'Remarks', remarks), box('e2', 'Advance (₹)', advance), box('e2', 'Advance paid by', paid.input, paid.node, false, advanceNote)),
-    h('div', { class: 'entry-foot' }, save, clear, say));
+  const acts = h('div', { class: 'entry-acts' }, clear, save);
+  // bar: on the Shop screen the title and the date sit in a bar of their own, as the date is hardly ever changed.
+  const form = h('form', { class: 'kf entry' + (bar ? ' with-bar' : ''), id, novalidate: true, autocomplete: 'off', 'data-new-order': kind === 'new' },
+    bar ? h('div', { class: 'entry-bar' }, h('h2', { text: 'New order' }), dateBox) : null,
+    h('div', { class: 'entry-grid' }, bar ? null : dateBox, box('w3', 'Received through', via.input, via.node, true), box(bar ? 'w4' : 'w3', 'Type of submission', type.input, type.node, true), billBox,
+      box('w3 grow', 'DC / invoice no.', no, null, true, numberNote), h('i', { class: 'entry-break', 'aria-hidden': 'true' }), box('w4 grow', 'Address', address.input, address.node), box('w4 grow', 'Remarks', remarks), box('w2', 'Advance ₹', advance), paidBox),
+    advanceNote, h('div', { class: 'entry-foot' }, say, acts));
 
   const either = () => lists.eitherTypes.includes(type.value());
   const billOf = () => (either() ? bill.value().toLowerCase() : '');
@@ -93,7 +97,6 @@ function orderForm({ kind, id, lists, order = null, preset = null, onSaved }) {
   let asked = 0, next = null;
   function typeChanged() {
     billBox.hidden = !either();
-    form.classList.toggle('with-bill', either());
     if (!either()) bill.set('');
     askNumber();
   }
@@ -124,6 +127,7 @@ function orderForm({ kind, id, lists, order = null, preset = null, onSaved }) {
   // Without an amount there is nothing to say how it was paid, so Enter passes that box by.
   const moneyBoxes = () => {
     paid.input.disabled = advance.disabled || !advance.value.trim();
+    paidBox.hidden = !advance.value.trim();
     if (!advance.value.trim()) paid.set('');
     if (!edit) advanceNote.textContent = advance.value.trim() ? 'Goes straight to the cashier, who can correct it.' : '';
   };
@@ -163,7 +167,7 @@ function orderForm({ kind, id, lists, order = null, preset = null, onSaved }) {
   function fill(o) {
     date.value = o.orderRcvdDate || todayIST();
     via.set(o.orderVia); type.set(o.typeOfSubmission);
-    billBox.hidden = !either(); form.classList.toggle('with-bill', either());
+    billBox.hidden = !either();
     bill.set({ challan: 'Challan', invoice: 'Invoice' }[o.billSeries]);
     no.value = o.dcNo || ''; address.set(o.shippingLocation); remarks.value = o.detailedRemarks || '';
     advance.value = o.amountReceivedRaw || '';
@@ -178,7 +182,7 @@ function orderForm({ kind, id, lists, order = null, preset = null, onSaved }) {
     grow(); askNumber();
   }
   const focus = () => { const boxes = [via.input, type.input, ...(either() ? [bill.input] : []), no]; (boxes.find((x) => !x.value.trim()) || boxes[0]).focus(); };
-  if (kind === 'missing') [advance, paid.input].forEach((x) => { x.closest('.field').hidden = true; });
+  if (kind === 'missing') advance.closest('.field').hidden = true;
   fill(order || { orderRcvdDate: todayIST(), ...preset });
   const start = JSON.stringify(values());
   return { form, save, focus, reset, say: tell, changed: () => JSON.stringify(values()) !== start, startAt: (v) => { via.startAt(v.orderVia); type.startAt(v.typeOfSubmission); },
@@ -190,7 +194,7 @@ function orderWindow(title, options) {
   const f = orderForm({ ...options, onSaved: (r, v) => { done = true; dlg.close(); options.onSaved(r, v); } });
   let done = false;
   const cancel = h('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: () => leave() });
-  f.save.after(cancel);
+  f.save.before(cancel);
   const dlg = dialog(title, [f.form], [], 'entry-box');
   const leave = async () => { if (done || !f.changed() || await confirmDialog('Leave without saving?', 'What you changed here is not saved yet.', 'Leave')) dlg.close(); };
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); leave(); });

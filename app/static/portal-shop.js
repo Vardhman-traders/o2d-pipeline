@@ -25,7 +25,7 @@ async function renderShop(panel) {
   let form = null;
   const lastOrder = () => S.lastOrder || (orders[0] && { ...orders[0] });
   if (mayEdit) {
-    form = orderForm({ kind: 'new', id: 'so', lists, onSaved: (r, v) => {
+    form = orderForm({ kind: 'new', id: 'so', lists, bar: true, onSaved: (r, v) => {
       S.lastOrder = v; form.startAt(v);
       st.fresh = r.slNo; st.view = 'all'; st.page = 1;
       form.say(`Saved: ${v.dcNo}, Sl ${r.slNo}. Ready for the next order.`, true);
@@ -36,7 +36,7 @@ async function renderShop(panel) {
     if (S.lastOrder) form.startAt(S.lastOrder);
     const repeat = () => { const last = lastOrder(); if (last) form.repeat(last); else VTShell.toast('There is no earlier order to copy.'); };
     form.form.addEventListener('keydown', (e) => { if (e.key === 'F7') { e.preventDefault(); repeat(); } });
-    form.form.querySelector('.entry-foot').append(h('div', { class: 'entry-keys' }, h('span', {}, h('kbd', { text: 'Enter' }), ' next box'), h('span', {}, h('kbd', { text: 'Shift Enter' }), ' back'),
+    form.form.querySelector('.entry-msg').after(h('div', { class: 'entry-keys' }, h('span', {}, h('kbd', { text: 'Enter' }), ' next box'), h('span', {}, h('kbd', { text: 'Shift Enter' }), ' back'),
       h('button', { type: 'button', class: 'linklike', id: 'so_repeat', onclick: repeat }, h('kbd', { text: 'F7' }), ' copy the last order')));
   }
 
@@ -107,7 +107,7 @@ async function renderShop(panel) {
   missing.append('Missing numbers');
   S.toolsSlot.replaceChildren(find, day);
   S.actionsSlot.replaceChildren(missing);
-  panel.replaceChildren(...(form ? [h('section', { class: 'card entry-card', 'aria-label': 'New order' }, h('h2', { class: 'shop-h', text: 'New order' }), form.form)] : []), results);
+  panel.replaceChildren(...(form ? [h('section', { class: 'entry-card', 'aria-label': 'New order' }, form.form)] : []), results);
   draw(); drawMissing();
   if (S.find) search(); else if (form && !document.querySelector('dialog[open]') && !matchMedia('(pointer: coarse)').matches) form.focus();      // on a touch screen that would open the keyboard over the page
   S.find = '';

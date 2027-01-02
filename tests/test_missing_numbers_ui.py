@@ -11,7 +11,19 @@ from tests.test_sales_ui import PW, base_url, sync_api  # noqa: F401  (fixture +
 pytestmark = pytest.mark.slow
 
 
-def test_missing_numbers_panel_lists_clicks_and_clears(base_url):
+def _free_day(db_url):
+    """The latest past day without a single order: the whole run shares one database, so no fixed day is safe."""
+    import psycopg2
+    conn = psycopg2.connect(db_url)
+    with conn.cursor() as cur:
+        cur.execute("SELECT full_date FROM dim_date WHERE date_key IN "
+                    "(SELECT order_received_date_key FROM fact_orders)")
+        used = {r[0] for r in cur.fetchall()}
+    conn.close()
+    return next(day for day in (date.today() - timedelta(days=n) for n in range(3, 400)) if day not in used)
+
+
+def test_missing_numbers_panel_lists_clicks_and_clears(base_url, migrated_db_url):
     expect = sync_api.expect
     with sync_api.sync_playwright() as p:
         browser = p.chromium.launch()
@@ -27,7 +39,7 @@ def test_missing_numbers_panel_lists_clicks_and_clears(base_url):
         page.wait_for_selector("#appScreen", state="visible")
         expect(page.locator("#shop_orderVia option", has_text=re.compile(r"^Call$"))).to_have_count(1, timeout=8000)
 
-        day = date.today() - timedelta(days=3)   # a day of its own: other tests in the run punch numbers for today
+        day = _free_day(migrated_db_url)   # a day of its own: other tests in the run punch numbers too
         for dc in ("1", "8"):
             page.evaluate(f"setDatePickerValue('shop_orderRcvdDate', '{day.isoformat()}')")
             page.select_option("#shop_orderVia", label="Call")

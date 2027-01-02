@@ -51,7 +51,11 @@ def test_the_next_number_follows_the_series(client, db_conn, seed):
     check = client.get("/o2d/doc-check", headers=shop, params=free).json()
     assert check["duplicate"] is False and check["skipped"] == []  # the form would not complain about its own advice
     assert _next(client, shop, "Challan", today + timedelta(days=3000))["next"] == 1  # every day starts at 1
-    assert _next(client, shop, "Cancelled", today) == {"ok": True, "series": None, "last": None, "next": None}
+    unnumbered = f"No series {dc}"  # a type of its own: other tests change the shared ones
+    with db_conn.cursor() as cur:
+        cur.execute("INSERT INTO dim_submission_type (type_name) VALUES (%s)", (unnumbered,))
+    db_conn.commit()
+    assert _next(client, shop, unnumbered, today) == {"ok": True, "series": None, "last": None, "next": None}
 
 
 def test_closed_numbers_are_passed_over(monkeypatch):
