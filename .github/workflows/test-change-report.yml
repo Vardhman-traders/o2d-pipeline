@@ -37,8 +37,10 @@ jobs:
             else await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
       - name: Require approval label
         if: steps.report.outputs.code != '0'
+        env:
+          APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'tests-change-approved') }}
         run: |
-          if echo '${{ toJson(github.event.pull_request.labels.*.name) }}' | grep -q 'tests-change-approved'; then
+          if [ "$APPROVED" = "true" ]; then
             echo "Existing tests changed, and the tests-change-approved label is present. OK."
           else
             echo "::error::Existing tests were changed. Review the report and add the 'tests-change-approved' label to proceed."

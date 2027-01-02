@@ -1,6 +1,7 @@
 # ruff: noqa: F811
 """The Missing Numbers panel in a real browser (Shop dashboard): enter 1 and 8 -> 2 to 7 appear on top; click one, enter it,
 and it disappears. Needs Playwright + Chromium; skipped when missing."""
+import re
 from datetime import date, timedelta
 
 import pytest
@@ -23,7 +24,7 @@ def test_missing_numbers_panel_lists_clicks_and_clears(base_url):
         page.click(".login-screen button[type=submit]")
         page.click("text=O2D Portal")
         page.wait_for_selector("#appScreen", state="visible")
-        expect(page.locator("#shop_orderVia option", has_text="Call")).to_have_count(1, timeout=8000)
+        expect(page.locator("#shop_orderVia option", has_text=re.compile(r"^Call$"))).to_have_count(1, timeout=8000)
 
         day = date.today() - timedelta(days=3)   # a day of its own: other tests in the run punch numbers for today
         for dc in ("1", "8"):
@@ -68,6 +69,7 @@ def test_reports_are_one_multi_select_and_download_one_pdf_each(base_url, migrat
         page.fill(".login-screen input[type=password]", PW)
         page.click(".login-screen button[type=submit]")
         page.click("text=O2D Portal")
+        page.click("#overview_filterToggle", timeout=10000)          # the reports card lives inside the closed "Filters & reports" panel
         page.wait_for_selector("#overview_reportsCard", state="visible", timeout=10000)
         assert page.locator("#overview_reportsCard .ov-btn", has_text="pending orders").count() == 0   # no more button wall
         expect(page.locator("#rep_pickBtn")).to_be_hidden()          # the card starts closed

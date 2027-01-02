@@ -75,6 +75,8 @@ def _get_connection():
         try:
             return _pool.getconn()
         except PoolError:
+            if getattr(_pool, "closed", False):     # shut down: no connection will come back, so do not wait
+                raise
             now = time.monotonic()
             if now >= deadline:
                 log.error("connection pool exhausted after %ss (max %s); held by: %s", WAIT_FOR_CONNECTION_S, _pool.maxconn,

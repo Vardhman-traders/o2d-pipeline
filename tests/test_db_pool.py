@@ -136,3 +136,16 @@ def test_send_buffers_its_log_entries_for_a_caller_that_holds_a_connection(monke
     logs: list = []
     assert attendance._send("att_checkin", {}, "CHECK-IN", "Someone", logs) == "sent"
     assert logs == [("CHECK-IN", "Someone", 200, True, "ok")]
+
+
+def test_a_closed_pool_answers_at_once_instead_of_waiting_for_a_connection(monkeypatch):
+    class Closed:
+        closed, maxconn = True, 5
+
+        def getconn(self):
+            raise PoolError("connection pool is closed")
+    monkeypatch.setattr(db, "_pool", Closed())
+    t0 = time.monotonic()
+    with pytest.raises(PoolError):
+        db._get_connection()
+    assert time.monotonic() - t0 < 1

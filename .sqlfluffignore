@@ -1,7 +1,15 @@
-migrations/001_*.sql
-migrations/002_*.sql
-migrations/003_*.sql
-migrations/004_*.sql
-migrations/005_*.sql
-migrations/006_*.sql
-migrations/007_*.sql
+# Migrations 001-066 are applied on the live database and may never be edited, so they are not linted.
+# Every new one (067 and up) is. Do not add new files here.
+migrations/00*.sql
+migrations/01*.sql
+migrations/02*.sql
+migrations/03*.sql
+migrations/04*.sql
+migrations/05*.sql
+migrations/060_*.sql
+migrations/061_*.sql
+migrations/062_*.sql
+migrations/063_*.sql
+migrations/064_*.sql
+migrations/065_*.sql
+migrations/066_*.sql

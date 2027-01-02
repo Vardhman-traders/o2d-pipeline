@@ -1,9 +1,12 @@
 -r requirements.txt
 pytest>=8
+pytest-xdist>=3.6
 httpx>=0.27
-ruff>=0.6
-mypy>=1.10
+# the lint tools are pinned: .lint-baseline.json holds their counts, and another version counts differently
+ruff==0.17.8
+mypy==2.5.0
 types-psycopg2
-sqlfluff>=3
+sqlfluff==4.6.1
 pyyaml>=6
 playwright>=1.44
+pymupdf>=1.24

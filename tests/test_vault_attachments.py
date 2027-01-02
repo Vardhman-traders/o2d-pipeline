@@ -155,12 +155,18 @@ def test_photos_larger_than_the_disk_quota_leave_while_the_export_runs(tmp_path,
                 taken.append((part, hashlib.sha256(Path(j["parts"][part]).read_bytes()).hexdigest()))
                 vault_export._part_saved("t", part)
             time.sleep(0.01)
+
+    def size(p):
+        try:
+            return p.stat().st_size
+        except FileNotFoundError:        # the page took it between the listing and this look: it is off the disk
+            return 0
     t = threading.Thread(target=page)
     t.start()
     try:
         for i in range(25):
             w.add(f"photo/{i}", None)
-            peak = max(peak, sum(p.stat().st_size for p in tmp_path.glob("*.bin")))
+            peak = max(peak, sum(size(p) for p in tmp_path.glob("*.bin")))
         w.finish()
     finally:
         done.set()

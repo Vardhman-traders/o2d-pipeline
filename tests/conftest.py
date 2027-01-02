@@ -64,6 +64,20 @@ def run_migrations(url: str, migrations_dir: Path | None = None) -> int:
     return migrate.main()
 
 
+def pytest_sessionfinish(session, exitstatus):
+    """With VT_NO_SKIPS=1 (GitHub) a skipped test fails the run: without a browser the screen tests skip themselves,
+    and a check that did not run must not look like one that passed."""
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if os.environ.get("VT_NO_SKIPS") != "1" or reporter is None:
+        return
+    skipped = reporter.stats.get("skipped", [])
+    if skipped and exitstatus == 0:
+        reporter.write_line(f"VT_NO_SKIPS: {len(skipped)} test(s) were skipped, so this run fails:", red=True)
+        for rep in skipped:
+            reporter.write_line(f"  {rep.nodeid}", red=True)
+        session.exitstatus = 1
+
+
 @pytest.fixture()
 def fresh_db_url():
     """An empty throwaway database (no migrations applied)."""

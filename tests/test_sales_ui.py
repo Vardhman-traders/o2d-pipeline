@@ -116,7 +116,9 @@ def test_one_order_through_every_role_screen(base_url):
         godown.select_option("#godown_colourMakingBy", label="Sonu")
         godown.select_option("#godown_deliveryStatus", label="Delivered")
         godown.click("#godown_saveBtn")
-        expect(godown.locator("#godown_completedBody")).to_contain_text(dc, timeout=8000)      # Under Processing
+        # "Delivered" sends the order on to Godown Dispatch: it shows in "Sent to Dispatch", not in "Under Processing"
+        expect(godown.locator("#godown_sentBody")).to_contain_text(dc, timeout=8000)
+        expect(godown.locator("#godown_completedBody")).not_to_contain_text(dc)
         expect(godown.locator("#godown_pendingBody")).not_to_contain_text(dc)                   # no longer Pending
         shop.evaluate("refreshCurrent()")                                                       # the Shop's New Orders box keeps tracking it,
         expect(shop.locator("#shop_ordersBody tr", has_text=dc)).to_contain_text("Delivered", timeout=8000)   # with the Godown status updated
@@ -131,7 +133,7 @@ def test_one_order_through_every_role_screen(base_url):
         expect(dispatch.locator("#dispatch_pendingBody")).not_to_contain_text(dc)
 
         godown.evaluate("refreshCurrent()")
-        expect(godown.locator("#godown_completedBody")).not_to_contain_text(dc, timeout=8000)   # out of Under Processing once dispatched
+        expect(godown.locator("#godown_sentBody")).not_to_contain_text(dc, timeout=8000)        # out of "Sent to Dispatch" once dispatched
 
         receiving = page_for("receiving")
         expect(receiving.locator("#receiving_pendingBody")).to_contain_text(dc, timeout=8000)

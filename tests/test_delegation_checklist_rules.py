@@ -129,8 +129,8 @@ def test_stopped_checklist_keeps_its_history_but_not_its_open_items(client, db_c
     assert len(overdue) >= 3
     done = overdue[0]
     assert client.post(f"/checklist/occurrences/{done['key']}/mark", json={"status": "Done"}, headers=staff).status_code == 200
-    today = modcommon.today_ist()
-    cal_url = f"/checklist/calendar?year={today.year}&month={today.month}"
+    year, month = done["due"].split("-")[:2]        # the month of the finished item: early in a month that is the month before
+    cal_url = f"/checklist/calendar?year={int(year)}&month={int(month)}"
 
     assert client.post(f"/checklist/checklists/{key}/active", json={"active": False}, headers=mgr).status_code == 200
     after = client.get("/checklist/mine", headers=staff).json()

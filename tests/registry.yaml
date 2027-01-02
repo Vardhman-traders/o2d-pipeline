@@ -394,3 +394,23 @@ entries:
       - tests/test_manage_rights_and_removal.py::test_every_action_the_attendance_dashboard_calls_is_in_its_bridge
       - tests/test_manage_rights_and_removal.py::test_the_payments_page_is_told_everything_the_server_says_about_the_person
       - tests/test_decor_see_all.py::test_an_owner_with_see_all_edits_and_deletes_everyones_and_nothing_less_does
+  - id: LOCKED-1
+    what: Locked figures - the money results (balances, salary, GST, profit, cashier totals, bill numbers), worked out by hand
+    speed: slow
+    tests:
+      - tests/test_locked_figures.py::test_an_order_amount_is_shown_divided_by_100
+      - tests/test_locked_figures.py::test_no_amount_stays_no_amount
+      - tests/test_locked_figures.py::test_payment_balances
+      - tests/test_locked_figures.py::test_regular_expense_balance
+      - tests/test_locked_figures.py::test_salary_with_leaves_a_half_day_and_an_advance
+      - tests/test_locked_figures.py::test_salary_of_a_full_month_has_the_bonus_day
+      - tests/test_locked_figures.py::test_decor_balance_and_profit
+      - tests/test_locked_figures.py::test_quotation_gst_in_the_browser
+      - tests/test_locked_figures.py::test_cashier_totals
+      - tests/test_locked_figures.py::test_challans_restart_daily_and_invoices_each_financial_year
+      - tests/test_locked_figures.py::test_a_challan_number_is_used_once_a_day_and_an_invoice_number_once_a_year
+      - tests/test_locked_figures.py::test_today_is_the_indian_date
+  - id: DOC-HUGE-1
+    what: A mistyped huge bill number is answered at once instead of hanging the order screen
+    speed: fast
+    tests: [tests/test_doc_numbers.py::test_entry_advice_for_a_mistyped_huge_number_is_instant]

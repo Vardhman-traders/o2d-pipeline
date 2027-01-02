@@ -82,3 +82,15 @@ def test_entry_advice_flags_skips_and_duplicates():
     out = dn.check_entry(cur, "Challan", D, 5)
     assert out["skipped"] == [3, 4] and out["last"] == 2
     assert dn.check_entry(FakeCur(), "Challan", D, 3)["skipped"] == [1, 2]
+
+
+def test_entry_advice_for_a_mistyped_huge_number_is_instant():
+    """It used to list every skipped number before keeping 20, so the order screen hung on "Saving..."."""
+    import time
+    huge = 10 ** 12      # walking this many numbers would take hours
+    t0 = time.perf_counter()
+    after_two = dn.check_entry(FakeCur(present={1: D, 2: D}, voided=[3]), "Challan", D, huge)
+    first_of_day = dn.check_entry(FakeCur(), "Challan", D, huge)
+    assert time.perf_counter() - t0 < 1
+    assert after_two["skipped"] == list(range(4, 24)) and after_two["last"] == 2
+    assert first_of_day["skipped"] == list(range(1, 21)) and first_of_day["last"] == 0

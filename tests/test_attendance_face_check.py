@@ -16,7 +16,11 @@ def photo(tag: str) -> str:
 
 
 @pytest.fixture()
-def fake_faces(monkeypatch):
+def fake_faces(monkeypatch, db_conn):
+    with db_conn.cursor() as cur:       # earlier tests leave people with the same fake face, which makes "who is this?" ambiguous
+        cur.execute("DELETE FROM att_employee_face")
+    db_conn.commit()
+
     def embed(data: bytes):
         text = data.decode(errors="ignore")
         if text.startswith("NOFACE"):

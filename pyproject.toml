@@ -1,7 +1,7 @@
 [tool.ruff]
 line-length = 120
 target-version = "py311"
-extend-exclude = ["data", ".claude"]
+extend-exclude = ["data", ".claude", "Claude outputs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
@@ -15,6 +15,7 @@ known-first-party = ["app"]
 
 [tool.mypy]
 python_version = "3.11"
+platform = "linux"   # the same answer on a Windows computer and on GitHub
 ignore_missing_imports = true
 namespace_packages = true
 explicit_package_bases = true

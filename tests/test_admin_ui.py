@@ -71,7 +71,7 @@ def _section(page, module, name):
     if page.locator("#homeBtn").count():
         page.click("#homeBtn")
     page.click("#tileDashboard" if module == "Dashboard" else "#tileSetup")
-    page.locator(".module-tabs .subtab", has_text=re.compile(rf"^{name}$")).click()
+    page.locator(".module-tabs .subtab", has_text=re.compile(rf"^{name}( \(\d+\))?$")).click()
 
 
 def test_admin_filters_bulk_upload_and_undo(base_url, tmp_path):
@@ -98,7 +98,7 @@ def test_admin_filters_bulk_upload_and_undo(base_url, tmp_path):
         page.click("button[type=submit]")
 
         # ---- bulk upload: the "Phone" channel row is rejected, fixed in place, re-checked and imported
-        _section(page, "Setup", "Import")
+        _section(page, "Setup", "Data")      # the Data tab opens on Import
         page.set_input_files("#importFile", str(csv))
         expect(page.locator("#errorTable")).to_contain_text("'Phone' not found", timeout=8000)
         expect(page.locator("#passedCount")).to_have_text("1")
@@ -162,7 +162,7 @@ def test_admin_filters_bulk_upload_and_undo(base_url, tmp_path):
         assert dl.value.suggested_filename.endswith(".xlsx")
 
         # ---- undo the order import from the Import tab
-        _section(page, "Setup", "Import")
+        _section(page, "Setup", "Data")      # the Data tab opens on Import
         page.locator("#batchTable tbody tr", has_text="orders.csv").get_by_role("button", name="Undo").click()
         page.locator("dialog").get_by_role("button", name="Undo import").click()
         undone = page.locator("#batchTable tbody tr", has_text="orders.csv").get_by_text("Undone")
@@ -291,8 +291,8 @@ def test_admin_home_screen_and_navigation(base_url):
         page.click("#tileSetup")
         expect(page.locator(".module-tabs .subtab")).to_have_text(
             [re.compile(p) for p in (
-                r"^Members$", r"^Dropdown values$",
-                r"^Access & permissions( \(\d+\))?$",   # carries a count while requests are waiting
+                r"^Members$", r"^Dropdown values( \(\d+\))?$",   # both carry a count while something is waiting
+                r"^Access & permissions( \(\d+\))?$",
                 r"^Weekly off$", r"^Module settings$", r"^WhatsApp$", r"^Order changes$", r"^Data$")])
         page.locator(".module-tabs .subtab", has_text="Dropdown values").click()
         expect(page.locator("#rc_table")).to_be_visible(timeout=8000)

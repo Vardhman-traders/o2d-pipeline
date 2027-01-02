@@ -12,6 +12,7 @@ choice is stored on the order (fact_orders.bill_series). Orders saved before tha
 """
 import re
 from datetime import date, timedelta
+from itertools import islice
 
 from fastapi import HTTPException
 
@@ -342,9 +343,10 @@ def check_entry(cur, doc_type: str, order_date: date, number: int) -> dict:
     out = {"duplicate": number in present, "skipped": []}
     if present and number > max(present) + 1:
         voided = _voided(cur, doc_type, series_key(doc_type, order_date))
-        out["skipped"] = [n for n in range(max(present) + 1, number) if n not in voided][:20]
+        # stops at 20: a mistyped huge number (say 500000000) must not walk every number below it
+        out["skipped"] = list(islice((n for n in range(max(present) + 1, number) if n not in voided), 20))
         out["last"] = max(present)
     elif not present and doc_type in DAILY and number > 1:
-        out["skipped"] = list(range(1, number))[:20]
+        out["skipped"] = list(range(1, number)[:20])
         out["last"] = 0
     return out
