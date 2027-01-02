@@ -329,13 +329,29 @@ function openAppLink(url) {
 // The strip above every portal page: go anywhere, and the actions that work from any screen. The side menu beside it is ui/shell.js.
 function topbar() {
   return h('header', { class: 'topbar' },
-    h('button', { class: 'btn menu-btn', id: 'menuBtn', 'aria-label': 'Menu', onclick: () => VTShell.drawer(S.view, menuFoot) }, VTShell.icon('menu')),
+    h('button', { class: 'btn menu-btn', id: 'menuBtn', 'aria-label': 'Menu', onclick: () => VTShell.drawer(S.view) }, VTShell.icon('menu')),
     h('button', { class: 'go', id: 'goBtn', onclick: VTShell.palette }, VTShell.icon('search'), h('span', { text: 'Go to a screen or an order' }), h('kbd', { text: 'Ctrl K' })),
     VTShell.canOrder() ? h('button', { class: 'btn primary', id: 'newOrderBtn', onclick: VTShell.newOrder }, 'New order', h('kbd', { text: 'F8' })) : null,
-    h('button', { class: 'btn', id: 'keysBtn', onclick: VTShell.help }, 'Keys', h('kbd', { text: 'F1' })));
+    h('button', { class: 'btn', id: 'keysBtn', onclick: VTShell.help }, 'Keys', h('kbd', { text: 'F1' })), account());
 }
-const menuFoot = () => [h('button', { type: 'button', text: 'Change password', onclick: () => { closeWindows(); showChangePassword(false); } }),
-  h('button', { type: 'button', text: 'Sign out', onclick: () => { closeWindows(); signOut(); } })];
+// Who is signed in, at the top right; pressing it offers the two things that belong to the person and not to a screen.
+function account() {
+  const name = S.user.display_name || S.user.username, role = (ROLE_HELP[S.user.role] || S.user.role).split(' (')[0];
+  const first = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+  const menu = h('div', { class: 'account-menu', id: 'accountMenu', hidden: true }, h('div', { class: 'account-who' }, h('strong', { text: name }), h('span', { text: role })),
+    h('button', { type: 'button', text: 'Change password', onclick: () => showChangePassword(false) }), h('button', { type: 'button', text: 'Sign out', onclick: () => signOut() }));
+  const btn = h('button', { type: 'button', class: 'account-btn', id: 'accountBtn', 'aria-expanded': 'false', 'aria-controls': 'accountMenu', 'aria-label': `${name}, ${role}: your account`, onclick: () => show(menu.hidden) },
+    h('span', { class: 'account-face', 'aria-hidden': 'true', text: first }), h('span', { class: 'account-name' }, h('strong', { text: name }), h('span', { text: role })), VTShell.icon('down', 16));
+  const show = (on) => { menu.hidden = !on; btn.setAttribute('aria-expanded', String(on)); if (on) menu.querySelector('button').focus(); };
+  const box = h('div', { class: 'account' }, btn, menu);
+  box.addEventListener('keydown', (e) => {
+    if (menu.hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); show(false); btn.focus(); }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const two = [...menu.querySelectorAll('button')]; two[(two.indexOf(document.activeElement) + 1) % two.length].focus(); }
+  });
+  box.addEventListener('focusout', (e) => { if (!box.contains(e.relatedTarget)) show(false); });
+  return box;
+}
 const closeWindows = () => document.querySelectorAll('dialog[open]').forEach((d) => d.close());
 
 // ------------------------------------------------------------------ the address: /#dashboard/orders, /#setup/members, /#order/123
@@ -388,12 +404,12 @@ function renderModule(body, key) {
   const inner = h('div');
   // Top-right of the tab row: each section may park its main action (Download / Export) here.
   const actions = h('div', { class: 'module-actions', id: 'moduleActions' });
-  const tools = h('div', { class: 'module-tools' }), filters = h('div', { class: 'module-filters' });      // the same line: what the page is about
+  const tools = h('div', { class: 'module-tools' });      // the same line: what the page is about
   const title = h('h1', { class: mod.inMenu ? 'screen-title' : 'module-title', text: mod.title });
   const openInner = () => {
     stopTimer(); hideTip(); writeAddress();
-    for (const box of [actions, tools, filters]) box.replaceChildren();
-    S.actionsSlot = actions; S.toolsSlot = tools; S.filtersSlot = filters;
+    for (const box of [actions, tools]) box.replaceChildren();
+    S.actionsSlot = actions; S.toolsSlot = tools;
     if (mod.inMenu) title.textContent = secs.find(([id]) => id === S[mod.stateKey])[1];
     // A fresh panel per visit: a slow response from a section you already left writes into a detached node.
     const panel = h('div', { id: 'panel' });
@@ -411,7 +427,7 @@ function renderModule(body, key) {
     class: 'subtab', role: 'tab', 'aria-selected': String(S[mod.stateKey] === id), text: label + (id === 'access' && S.pendingRequests ? ` (${S.pendingRequests})` : '') + (id === 'lists' && S.pendingLists ? ` (${S.pendingLists})` : ''),
     onclick: () => pick(id) }, lockedPart(key, id) ? VTShell.lock(14) : null)));
   S.redrawModuleBar = drawBar;
-  const head = h('div', { class: 'module-head' + (mod.inMenu ? ' one-line' : '') }, mod.inMenu ? [title, tools, actions, filters] : [bar, actions]);
+  const head = h('div', { class: 'module-head' + (mod.inMenu ? ' one-line' : '') }, mod.inMenu ? [title, tools, actions] : [bar, actions]);
   body.append(...(mod.inMenu ? [] : [title]), head, inner);
   trackSticky(head, '--head-h');
   trackSticky(document.querySelector('.topbar'), '--topbar-h');
@@ -445,7 +461,7 @@ async function showPortal() {
     const modules = { dashboard: canAny(DASHBOARD_PAGE_KEYS), setup: admin };
     if (!modules[S.view]) S.view = 'home';
     const main = h('main', { class: 'wrap' });
-    mount(h('div', { class: 'shell' }, VTShell.side(S.view, menuFoot(), S.view === 'dashboard' ? '/#dashboard/' + firstPart('dashboard') : null), h('div', { class: 'page' }, topbar(), main)));
+    mount(h('div', { class: 'shell' }, VTShell.side(S.view, S.view === 'dashboard' ? '/#dashboard/' + firstPart('dashboard') : null), h('div', { class: 'page' }, topbar(), main)));
     if (S.view === 'home') { writeAddress(); renderHome(main, links); } else renderModule(main, S.view);
     if (S.openOrder) { const n = S.openOrder; S.openOrder = null; openOrderDetail(n); }
   };
@@ -638,7 +654,8 @@ function multiSelect(label, options, selected, onChange) {
     if (open) search.focus();
   });
   panel.addEventListener('click', (e) => e.stopPropagation());
-  wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') { setOpen(false); btn.focus(); } });
+  wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape' && wrap.classList.contains('open')) { e.preventDefault(); e.stopPropagation(); setOpen(false); btn.focus(); }      // the list only, not the window it sits in
+  });
   document.addEventListener('click', () => setOpen(false));
   wrap.refresh = refresh;
   return wrap;
@@ -688,21 +705,33 @@ function orderTools(id, options, onChange, { anyDate = false, preset = null } = 
   });
   from.addEventListener('change', changed); to.addEventListener('change', changed);
 
+  // The choices live in a popup and count only when "Show orders" is pressed; what is on shows as chips under the line, each with its own cross.
   const chosen = {};
-  const boxes = FILTER_GROUPS.map(([key, label]) => { chosen[key] = new Set(start.filters[key] || []); return multiSelect(label, options[key] || [], chosen[key], () => { mark(); onChange(); }); });
-  const clear = h('button', { type: 'button', class: 'linklike', text: 'Clear all', onclick: () => { Object.values(chosen).forEach((x) => x.clear()); boxes.forEach((b) => b.refresh()); mark(); onChange(); } });
-  const panel = h('div', { class: 'filter-panel', id: id + '_filters', hidden: true }, boxes, clear);
-  const btn = h('button', { type: 'button', class: 'btn', id: id + '_filter', 'aria-expanded': 'false', 'aria-controls': id + '_filters', onclick: () => { panel.hidden = !panel.hidden; btn.setAttribute('aria-expanded', String(!panel.hidden)); } });
-  // closed, the button still says that something is filtered, and by what
+  for (const [key] of FILTER_GROUPS) chosen[key] = new Set(start.filters[key] || []);
+  const applied = h('div', { class: 'applied', id: id + '_applied', hidden: true });
+  const btn = h('button', { type: 'button', class: 'btn', id: id + '_filter', 'aria-haspopup': 'dialog', onclick: () => choose() });
+  const set = (key, values) => { chosen[key] = new Set(values); mark(); onChange(); };
+  const clearAll = () => { FILTER_GROUPS.forEach(([key]) => { chosen[key] = new Set(); }); mark(); onChange(); btn.focus(); };
+  function choose() {
+    const draft = {};
+    const boxes = FILTER_GROUPS.map(([key, label]) => { draft[key] = new Set(chosen[key]); return multiSelect(label, options[key] || [], draft[key], () => {}); });
+    const show = h('button', { type: 'button', class: 'btn primary', 'data-save': true, text: 'Show orders', onclick: () => { Object.assign(chosen, draft); dlg.close(); mark(); onChange(); } });
+    const none = h('button', { type: 'button', class: 'btn', text: 'Clear all', onclick: () => { Object.values(draft).forEach((x) => x.clear()); boxes.forEach((b) => b.refresh()); } });
+    const cancel = h('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: () => dlg.close() });
+    const dlg = dialog('Filter the orders', [h('div', { class: 'filter-grid', id: id + '_filters' }, boxes)], [none, cancel, show], 'filter-box');
+    boxes[0].querySelector('button').focus();
+  }
   const mark = () => {
     const on = FILTER_GROUPS.filter(([key]) => chosen[key].size);
     btn.textContent = on.length ? `Filters (${on.length})` : 'Filters';
     btn.classList.toggle('active', on.length > 0);
-    btn.title = on.map(([key, label]) => `${label}: ${[...chosen[key]].join(', ')}`).join('\n');
-    clear.hidden = !on.length;
+    applied.hidden = !on.length;
+    applied.replaceChildren(...on.map(([key, label]) => h('button', { type: 'button', class: 'on-chip', 'aria-label': `Remove the filter ${label}`, onclick: () => { set(key, []); btn.focus(); } },
+      `${label}: ${[...chosen[key]].join(', ')}`, h('span', { 'aria-hidden': 'true', text: '✕' }))), on.length > 1 ? h('button', { type: 'button', class: 'linklike', text: 'Clear all', onclick: clearAll }) : '');
   };
   mark();
-  return { nodes: [pick, dates, btn, msg], panel, range, ok, chosen, filters: () => Object.fromEntries(Object.entries(chosen).filter(([, x]) => x.size).map(([k, x]) => [k, [...x]])) };
+  return { nodes: [pick, dates, btn, msg], applied, range, ok, chosen, set, periodName: () => pick.selectedOptions[0].text,
+    filters: () => Object.fromEntries(Object.entries(chosen).filter(([, x]) => x.size).map(([k, x]) => [k, [...x]])) };
 }
 
 // ------------------------------------------------------------------ members

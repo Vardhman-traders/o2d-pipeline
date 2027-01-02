@@ -179,7 +179,7 @@ window.VTShell = (() => {
     } }, ...kids);
   }
   // `part`: the address of the screen open now, for a module whose screens are listed under its name (app/shell.py, "sub").
-  function side(current, foot, part) {
+  function side(current, part) {
     const box = el('div', { class: 'vs-side', role: 'navigation', 'aria-label': 'Main menu' },
       el('div', { class: 'vs-brand' }, el('b', { text: 'VT' }), 'Code Blue'));
     let group = '';
@@ -192,12 +192,12 @@ window.VTShell = (() => {
       }
     }
     if (st.links.length) box.append(el('small', { text: 'Links' }), ...st.links.map((l) => link(l.url, 'vs-item', {}, icon('link'), el('span', { text: l.name }))));
-    box.append(el('div', { class: 'vs-who' }, el('div', { class: 'vs-name', text: st.name }), el('div', { class: 'vs-role', text: st.role.replace(/_/g, ' ') }), foot));
+    if (!st.portal) box.append(el('div', { class: 'vs-who' }, el('div', { class: 'vs-name', text: st.name }), el('div', { class: 'vs-role', text: st.role.replace(/_/g, ' ') })));      // the portal shows the person at the top right
     return box;
   }
-  function drawer(current, foot) {
+  function drawer(current) {
     closeOurs();
-    const dlg = windowOf('vs-drawer', 'Menu', side(current, foot ? foot() : null, 'all'));
+    const dlg = windowOf('vs-drawer', 'Menu', side(current, 'all'));
     (dlg.querySelector('.on') || dlg.querySelector('a')).focus();
   }
 

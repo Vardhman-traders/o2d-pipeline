@@ -5,11 +5,14 @@
 const signed = (n) => (n < 0 ? '−' : '') + fmtMoney(Math.abs(n));
 const inMenu = (url) => VTShell.menu().some((m) => m.url === url || m.screens.some((x) => x.url === url));      // may this person open it?
 
-// "was 5 h", the same figure for the period before: only when the server found that period complete enough to compare with.
-function was(now, before, fmt, moreIsGood) {
-  if (now == null || before == null) return null;
-  const same = fmt(now) === fmt(before);
-  return h('span', { class: 'chg' + (same ? '' : now > before === moreIsGood ? ' good' : ' bad'), text: same ? 'as before' : `${now > before ? '▲' : '▼'} was ${fmt(before)}` });
+// "was 5 h on 1 Jan", the same figure for the period before and which dates that was: only when the server found that period complete enough to compare with.
+function wasOn(range) {
+  const then = (range.previous_from === range.previous_to ? 'on ' : 'in ') + spanOf({ from: range.previous_from, to: range.previous_to });
+  return (now, before, fmt, moreIsGood) => {
+    if (now == null || before == null) return null;
+    const same = fmt(now) === fmt(before);
+    return h('span', { class: 'chg' + (same ? '' : now > before === moreIsGood ? ' good' : ' bad'), text: same ? `same ${then}` : `${now > before ? '▲' : '▼'} was ${fmt(before)} ${then}` });
+  };
 }
 
 const shortMoney = (n) => { const a = Math.abs(n); return (n < 0 ? '−' : '') + '₹' + (a >= 1e7 ? nDec.format(a / 1e7) + ' Cr' : a >= 1e5 ? nDec.format(a / 1e5) + ' L' : a >= 1e3 ? nDec.format(a / 1e3) + 'k' : nInt.format(a)); };
@@ -118,32 +121,37 @@ const rate = (part) => (part == null ? '' : part >= 0.85 ? 'r-good' : part >= 0.
 function overviewReport(d, filters, options) {
   const hd = d.headline, pv = d.previous || {}, w = d.waiting, m = d.money, buy = d.purchase;
   const filtered = Object.keys(filters).length > 0;
-  const period = { date_from: d.range.from, date_to: d.range.to };
+  const period = { date_from: d.range.from, date_to: d.range.to }, was = wasOn(d.range);
   const open = (title, params) => openDrilldown(title, { ...filters, include_archived: true, ...params });
   const count = (n, title, params, cls) => h('button', { type: 'button', class: 'linklike ' + (cls || ''), text: n, onclick: () => open(title, params) });
-  const chapter = (id, title, ...kids) => h('section', { class: 'chapter', id }, h('h2', { text: title }), kids);
+  // One part of the story: its number on the line that runs down the page, what was found, and how it follows from the part before.
+  const chapter = (id, title, link, ...kids) => h('section', { class: 'chapter', id }, h('h2', { text: title }), link ? h('p', { class: 'link-line', text: link }) : null, kids);
+  const go = d.words.links;
   const live = ['Awaiting godown', 'Awaiting dispatch', 'Awaiting receiving', 'Closed'];
   const fact = (value, label, chg, cls) => h('div', { class: 'fact' }, h('b', { class: cls || '', text: value }), h('span', { text: label }), chg);
 
   // ---- 1. the headline, and how far the orders of this period have got
   const packed = hd.orders - hd.awaiting_godown, gone = packed - hd.awaiting_dispatch;
-  const step = (cls, label, n, stages, left, leftText, leftStage) => h('li', { class: cls },
+  const step = (cls, label, n, stages, left, leftText, leftStage) => {
+    const more = left ? count(`${fmtInt(left)} ${leftText}`, leftStage === 'Cancelled' ? 'Cancelled orders' : `${label}: ${leftText}`, { ...period, stage: [leftStage] }, 'st-more') : null;
+    return h('li', { class: cls },
     h('span', { class: 'st-label', text: label }),
-    h('span', { class: 'st-line' }, count(fmtInt(n), label, { ...period, stage: stages }, 'st-n'), cls === 'j-placed' ? was(hd.orders, pv.orders, fmtInt, true) : h('span', { class: 'chg', text: hd.orders ? fmtPct(n / hd.orders) : '' })),
+    h('span', { class: 'st-line' }, count(fmtInt(n), label, { ...period, stage: stages }, 'st-n'), cls === 'j-placed' ? null : h('span', { class: 'chg', text: hd.orders ? fmtPct(n / hd.orders) : '' }), cls === 'j-placed' ? more : null),
     h('span', { class: 'st-bar', 'aria-hidden': 'true' }, h('i', { style: `width:${hd.orders ? (n / hd.orders) * 100 : 0}%` })),
-    h('span', { class: 'st-left' }, left ? count(`${fmtInt(left)} ${leftText}`, leftStage === 'Cancelled' ? 'Cancelled orders' : `${label}: ${leftText}`, { ...period, stage: [leftStage] }) : null));
+    h('span', { class: 'st-left' }, cls === 'j-placed' ? was(hd.orders, pv.orders, fmtInt, true) : more));
+  };
   const top = h('header', { class: 'ov-top' },
-    h('h2', { class: 'ov-title', text: d.words.title }), h('p', { class: 'ov-lead', text: d.words.lead }),
+    h('h2', { class: 'ov-title', text: d.words.title }), h('p', { class: 'ov-lead', text: d.words.lead }), d.words.compared ? h('p', { class: 'ov-compared', text: d.words.compared }) : null,
     hd.orders || hd.cancelled ? h('ol', { class: 'journey', 'aria-label': 'How far the orders of this period have got' },
-      step('j-placed', 'Orders placed', hd.orders, live, hd.cancelled, 'more cancelled', 'Cancelled'),
+      step('j-placed', 'Orders placed', hd.orders, live, hd.cancelled, 'cancelled besides', 'Cancelled'),
       step('j-packed', 'Prepared by the godown', packed, live.slice(1), hd.awaiting_godown, 'still with the godown', 'Awaiting godown'),
       step('j-gone', 'Delivered', gone, live.slice(2), hd.awaiting_dispatch, 'not delivered yet', 'Awaiting dispatch'),
-      step('j-closed', 'Received and payment noted', hd.closed, ['Closed'], hd.awaiting_receiving, 'details missing', 'Awaiting receiving')) : null);
+      step('j-closed', 'Received and payment noted', hd.closed, ['Closed'], hd.awaiting_receiving, 'without receiving details', 'Awaiting receiving')) : null);
 
   // ---- 2. are the deliveries keeping up, and where do the orders come from
   const each = d.flow.by === 'week' ? 'Week' : 'Day';
   const series = [{ key: 'placed', label: 'placed', cls: 'c-in', area: true }, { key: 'delivered', label: 'delivered', cls: 'c-out' }];
-  const pace = d.flow.points.length > 1 && (d.flow.placed || d.flow.delivered) ? chapter('ovPace', d.words.pace,
+  const pace = d.flow.points.length > 1 && (d.flow.placed || d.flow.delivered) ? chapter('ovPace', d.words.pace, d.range.days === 1 ? null : go.pace,
     figure('pace', `Orders by ${each.toLowerCase()}`, [['c-in', 'Placed'], ['c-out', 'Delivered']],
       () => timeChart(d.flow.points, series, { label: `Orders placed and delivered, by ${each.toLowerCase()}`, onPick: (r) => open('Orders placed ' + spanOf(r), { date_from: r.from, date_to: r.to }) }),
       [{ head: each, get: spanOf }, { head: 'Placed', num: 1, get: (r) => fmtInt(r.placed) }, { head: 'Delivered', num: 1, get: (r) => fmtInt(r.delivered) }], d.flow.points)) : null;
@@ -154,14 +162,14 @@ function overviewReport(d, filters, options) {
   const speedTip = (r) => [[fmtInt(r.orders), 'orders'], ...(r.median_hours == null ? [] : [[fmtHours(r.median_hours), 'usual time to deliver']])];
   const channelRows = withRest(d.channels).map((r) => ({ ...r, cls: 'k' + Math.max(0, (options.channel || []).indexOf(r.name)) % 5 }));      // a channel keeps its colour, whatever is filtered
   const areaRows = withRest(d.areas);
-  const source = hd.orders ? chapter('ovSource', d.words.source || 'Where the orders came from', h('div', { class: 'split' },
+  const source = hd.orders ? chapter('ovSource', d.words.source || 'Where the orders came from', go.source, h('div', { class: 'split' },
     figure('channels', 'How they were ordered', null, () => ring(channelRows, d.channels.total, (p) => open('Ordered by ' + p.name, { ...period, channel: [p.key], stage: live })), groupCols('Order via'), channelRows),
     figure('areas', 'Where they were sent', null, () => bars(areaRows, { tip: speedTip, onPick: (r) => open('Orders for ' + r.name, { ...period, shipping_location: [r.key], stage: live }) }), groupCols('Location'), areaRows))) : null;
 
   // ---- 3. how fast, and by whom
   const carriers = named(d.carriers.rows);
   const speedRows = d.speeds.map((x, i) => ({ ...x, name: x.label, value: x.orders, cls: 'age' + i }));
-  const speed = hd.median_hours == null ? null : chapter('ovSpeed', d.words.speed, h('div', { class: 'facts across' },
+  const speed = hd.median_hours == null ? null : chapter('ovSpeed', d.words.speed, go.speed, h('div', { class: 'facts across' },
     fact(fmtHours(hd.median_hours), 'usual time from order to delivery', was(hd.median_hours, pv.median_hours, fmtHours, false)),
     fact(fmtPct(hd.within_24h), 'delivered within a day', was(hd.within_24h, pv.within_24h, fmtPct, true)),
     fact(fmtHours(hd.p90_hours), '9 in 10 are delivered within this', was(hd.p90_hours, pv.p90_hours, fmtHours, false)),
@@ -188,7 +196,7 @@ function overviewReport(d, filters, options) {
   const oldest = h('div', { class: 'fig-box oldest' }, h('h3', { text: 'Waiting the longest' }), h('ol', {}, w.oldest.map((o) => h('li', {}, h('button', { type: 'button', class: 'rowlink', onclick: () => openOrderDetail(o.sl_no) },
     h('b', { text: o.dc_inv_no || 'Sl ' + o.sl_no }), h('span', { class: 'grow', text: o.shipping_location || '' }), stagePill(o.stage), h('span', { class: 'end' + (o.days > 7 ? ' late' : ''), text: `${fmtInt(o.days)} day${o.days === 1 ? '' : 's'}` }))))));
   const seeAll = can('dashboard_orders') ? h('button', { type: 'button', class: 'linklike', id: 'ovAllOpen', text: 'See all of them in All orders', onclick: () => { S.ordersPreset = { period: 'any', filters }; VTShell.open('/#dashboard/orders'); } }) : null;
-  const waits = chapter('ovWaiting', d.words.waiting, w.orders ? h('div', { class: 'split' },
+  const waits = chapter('ovWaiting', d.words.waiting, go.waiting, w.orders ? h('div', { class: 'split' },
     h('div', {}, figure('waiting', 'Open orders by days waiting', w.ages.map((a, i) => ['age' + i, a.label]), stack,
       [{ head: 'Waiting', get: (x) => x.where }, ...w.ages.map((a, i) => ({ head: a.label, num: 1, get: (x) => fmtInt(x.ages[i]) })), { head: 'All', num: 1, get: (x) => fmtInt(x.orders) }], w.stages),
     h('p', { class: 'note' }, 'Every open order, whatever its date. ', seeAll)), oldest) : null);
@@ -202,7 +210,7 @@ function overviewReport(d, filters, options) {
     const say = [filtered ? 'Money and purchases cover the whole business, not only the orders you filtered.' : null,
       m.older_moved_out ? 'Older payment entries of these dates were moved to the archive file and are not in these charts. The balances do include them.' : null].filter(Boolean);
     const both = [{ key: 'came', label: 'came in', cls: 'c-out' }, { key: 'went', label: 'went out', cls: 'c-paid' }];
-    cash = chapter('ovMoney', d.words.money, h('div', { class: 'facts across' },
+    cash = chapter('ovMoney', d.words.money, go.money, h('div', { class: 'facts across' },
       fact(signed(m.now.cash), 'cash in hand now', null, m.now.cash < 0 ? 'below' : ''), fact(signed(m.now.bank), 'bank now, as on the Payments screen', null, m.now.bank < 0 ? 'below' : ''),
       buy && buy.entries ? buy.sites.map((x) => fact(fmtMoney(x.amount), `bought for the ${x.site.toLowerCase()}`, null)) : null),
     m.points.length > 1 && moved.length ? figure('cash', `Money by ${each.toLowerCase()}`, [['c-out', 'Came in'], ['c-paid', 'Went out']],
@@ -219,19 +227,19 @@ function overviewReport(d, filters, options) {
   const people = d.people || [], full = Math.max(...people.map((p) => p.on_time + p.late + p.open), 1);
   const KINDS = [['on_time', 'On time', 'age0'], ['late', 'Late', 'age2'], ['open', 'Still open', 'c-rest'], ['overdue', 'Overdue now', 'age3']];
   const parts = (p) => ({ ...p, open: p.open - p.overdue });
-  const team = people.length ? chapter('ovTeam', d.words.team, figure('team', 'Tasks by person', KINDS.map(([, text, cls]) => [cls, text]),
+  const team = people.length ? chapter('ovTeam', d.words.team, go.team, figure('team', 'Tasks by person', KINDS.map(([, text, cls]) => [cls, text]),
     () => h('div', { class: 'hbars' }, people.map((p) => tipOn(h('div', { class: 'hbar' }, h('span', { class: 'hbar-name', text: p.name }),
       h('span', { class: 'hbar-track parts' }, KINDS.map(([k, , cls]) => (parts(p)[k] ? h('i', { class: cls, style: `width:${(parts(p)[k] / full) * 100}%` }) : null))), h('b', { text: fmtInt(p.on_time + p.late + p.open) })),
     p.name, KINDS.map(([k, text]) => [fmtInt(parts(p)[k]), text.toLowerCase()])))),
     [{ head: 'Person', get: (p) => p.name }, ...KINDS.map(([k, text]) => ({ head: text, num: 1, get: (p) => fmtInt(parts(p)[k]) }))], people)) : null;
 
   // ---- 7. what to settle, so that the figures above are complete
-  const settle = d.to_settle.length ? chapter('ovSettle', 'To settle, so these figures are complete', h('ul', { class: 'settle' }, d.to_settle.map((x) => {
+  const settle = d.to_settle.length ? chapter('ovSettle', 'To settle, so these figures are complete', go.settle, h('ul', { class: 'settle' }, d.to_settle.map((x) => {
     const words = [h('b', { class: 'due', text: fmtInt(x.count) }), h('span', {}, h('strong', { text: x.text }), h('span', { class: 'why', text: x.why }))];
     return h('li', {}, inMenu(x.url) ? VTShell.link(x.url, 'rowlink', {}, words, h('span', { class: 'end', text: 'Open' })) : h('div', { class: 'rowlink' }, words));
   }))) : null;
   const gaps = d.moved_out ? h('p', { class: 'note', text: `${fmtInt(d.moved_out)} finished orders of these dates were moved to the archive file and are not counted.` }) : null;
-  return h('article', { class: 'report' }, top, gaps, pace, source, speed, waits, cash, team, settle);
+  return h('article', { class: 'report' }, top, gaps, source, pace, speed, waits, cash, team, settle);
 }
 
 async function renderDashboard(panel) {
@@ -263,9 +271,8 @@ async function renderDashboard(panel) {
     try { await downloadFile('/admin/export.xlsx?' + queryFrom({ ...tools.range(), ...tools.filters() }), 'orders.xlsx'); } catch (ex) { alert(ex.message); }
     dl.disabled = false;
   });
-  panel.replaceChildren(body);
+  panel.replaceChildren(tools.applied, body);
   S.toolsSlot.replaceChildren(...tools.nodes);
-  S.filtersSlot.replaceChildren(tools.panel);
   S.actionsSlot.replaceChildren(stamp, dl);
   await load();
   if (!panel.isConnected) return;

@@ -447,6 +447,8 @@ entries:
       - tests/test_overview.py::test_money_by_day_and_by_vendor_add_up_to_the_totals
       - tests/test_overview.py::test_tasks_by_person_match_delegation
       - tests/test_overview.py::test_the_sentences_over_the_breakdowns
+      - tests/test_overview.py::test_it_says_what_it_compares_with_and_how_the_parts_follow
+      - tests/test_overview.py::test_the_scorecards_add_up
       - tests/test_overview.py::test_one_broken_module_leaves_the_rest_of_the_story
       - tests/test_overview.py::test_the_overview_needs_its_own_page_right
       - tests/test_overview.py::test_the_headline
@@ -475,4 +477,7 @@ entries:
       - tests/test_shell_ui.py::test_the_menu_button_fits_in_the_order_screens_bar
       - tests/test_shell_ui.py::test_a_key_pressed_before_the_menu_has_loaded_is_not_lost
       - tests/test_shell_ui.py::test_signing_in_by_keyboard_in_the_design_font
+      - tests/test_shell_ui.py::test_every_table_of_the_overview_stays_inside_its_frame
+      - tests/test_shell_ui.py::test_a_manager_without_the_shop_screen_gets_one_new_order_button_too
+      - tests/test_shell_ui.py::test_pages_of_orders_and_one_way_to_add_one
       - tests/test_shell_ui.py::test_signing_out_leaves_no_menu_behind

@@ -125,16 +125,27 @@ def test_admin_filters_bulk_upload_and_undo(base_url, tmp_path):
         page.click("#f_filter")
         channel_filter.locator("button.multiselect-btn").click()
         channel_filter.get_by_label("Call", exact=True).check()
-        expect(page.locator("#ordersTable tbody tr")).to_have_count(1, timeout=8000)
         # the list stays open so several values can be ticked; Done (or a click outside) closes it
         expect(channel_filter.locator(".ms-panel")).to_be_visible()
         expect(channel_filter.locator("button.multiselect-btn")).to_contain_text("Call")
+        page.get_by_role("button", name="Show orders").click()      # the popup is applied as a whole
+        expect(page.locator("#ordersTable tbody tr")).to_have_count(1, timeout=8000)
+        expect(page.locator("#f_applied")).to_contain_text("Order via: Call")
+        page.click("#f_filter")
+        channel_filter.locator("button.multiselect-btn").click()
         channel_filter.get_by_label("Walk-in").check()
-        expect(page.locator("#ordersTable tbody tr")).to_have_count(2, timeout=8000)
+        page.keyboard.press("Escape")                                # closes the list, not the popup
+        expect(channel_filter.locator(".ms-panel")).to_be_hidden()
+        page.get_by_role("button", name="Cancel", exact=True).click()   # nothing of it counts
+        expect(page.locator("#ordersTable tbody tr")).to_have_count(1)
+        page.click("#f_filter")
+        channel_filter.locator("button.multiselect-btn").click()
+        channel_filter.get_by_label("Walk-in").check()
         expect(channel_filter.locator("button.multiselect-btn")).to_contain_text("2 selected")
         channel_filter.get_by_role("button", name="Done").click()
         expect(channel_filter.locator(".ms-panel")).to_be_hidden()
-        page.click("#f_filter")  # shut again, the button still says that something is filtered
+        page.get_by_role("button", name="Show orders").click()
+        expect(page.locator("#ordersTable tbody tr")).to_have_count(2, timeout=8000)
         expect(page.locator("#f_filter")).to_have_text("Filters (1)")
         # the search box filters the table (both channels still ticked); emptied, it brings the rest back
         page.fill("#f_sl", f"UI-{u}-2")
@@ -276,7 +287,8 @@ def test_admin_home_screen_and_navigation(base_url):
         page.click("#dash_filter")
         expect(page.locator("#dash_filters .multiselect")).to_have_count(11)
         expect(page.locator(".multiselect-btn .ms-caret").first).to_be_visible()
-        page.click("#dash_filter")
+        page.keyboard.press("Escape")
+        expect(page.locator("#dash_filters")).to_have_count(0)
         page.select_option("#dash_period", "custom")
         expect(page.locator("#dash_to")).to_be_visible()
         # a reversed range is refused with a message instead of querying

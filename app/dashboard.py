@@ -250,7 +250,12 @@ def _words(
     money: dict | None,
     bought: dict | None,
     more: dict | None = None,
+    then: str | None = None,
+    so_far: bool = False,
 ) -> dict:
+    """`then`: the dates of the period before, in words ("1 Jan", "4 Nov to 3 Dec"). `so_far`: only
+    today is shown, and a day that is still running is not judged against a whole one."""
+    the_time_before = f"the {_n(days, 'day') if days > 1 else 'day'} before"
     n, gap = now["orders"], flow["placed"] - flow["delivered"]
     if not n:
         title = "No orders were placed in this period"
@@ -259,7 +264,7 @@ def _words(
         title = (
             "Orders are steady"
             if abs(change) < STEADY
-            else f"Orders are {'up' if change > 0 else 'down'} {abs(change):.0%}"
+            else f"Orders are {'up' if change > 0 else 'down'} {abs(change):.0%} on {the_time_before}"
         )
     else:
         title = f"{_n(n, 'order')} came in"
@@ -271,14 +276,17 @@ def _words(
     else:
         pace, kept = "deliveries caught up", f"{mc.inr(-gap)} more went out than came in"
     title += (" and " if n else ", but ") + pace if pace else ""
+    if so_far and (n or flow["delivered"]):
+        title = f"{_n(n, 'order')} so far today, {_n(flow['delivered'], 'delivery', 'deliveries')} made"
     lead = ""
     if n or flow["delivered"]:
         against = (
-            f", against {mc.inr(before['orders'])} in the {_n(days, 'day') if days > 1 else 'day'} before,"
+            f", against {mc.inr(before['orders'])} {'in' if days > 1 else 'on'} {the_time_before}"
+            + (f" ({then})," if then else ",")
             if before
             else ""
         )
-        lead = f"{_n(n, 'order')} came in{against} and {mc.inr(flow['delivered'])} went out. "
+        lead = f"{_n(n, 'order')} came in{against} and {mc.inr(flow['delivered'])} went out, older orders included. "
         if now["median_hours"] is not None:
             lead += f"Delivery usually takes {_hours(float(now['median_hours']))}. "
     if wait["orders"]:
@@ -311,7 +319,67 @@ def _words(
             cash = "No money was recorded in this period"
         if bought and bought["amount"]:
             cash += f". Goods worth ₹{mc.inr(bought['amount'])} were bought"
-    return {"title": title, "lead": lead, "pace": kept, "waiting": stuck, "money": cash, **_more_words(now, more or {})}
+    return {
+        "title": title,
+        "lead": lead,
+        "pace": kept,
+        "waiting": stuck,
+        "money": cash,
+        **_more_words(now, more or {}),
+    }
+
+
+def _day(d: date) -> str:
+    return f"{d.day} {d:%b}" + (
+        "" if d.year == mc.today_ist().year or (mc.today_ist() - d).days < 330 else f" {d.year}"
+    )
+
+
+def _dates(a: date, b: date) -> str:
+    return _day(a) if a == b else f"{_day(a)} to {_day(b)}"
+
+
+def _compared(then: str, now: dict, before: dict | None, today_in_it: bool) -> str | None:
+    """What the arrows on the page compare with, said once and plainly."""
+    if not now["orders"]:
+        return None
+    said = (
+        f"▲ and ▼ compare with {then}."
+        if before
+        else f"Nothing is compared: the orders of {then} are not all in the system."
+    )
+    return said + (" Today is not over yet, so its figures will still grow." if today_in_it else "")
+
+
+def _links(now: dict, wait: dict, money: dict | None) -> dict:
+    """One sentence per part of the page that says how it follows from the part before it."""
+    n, done = now["orders"], now["orders"] - now["awaiting_godown"] - now["awaiting_dispatch"]
+    unfinished = n - now["closed"]
+    older = wait["orders"] - unfinished
+    these = "this order" if n == 1 else f"these {mc.inr(n)} orders"
+    waiting = (
+        f"{mc.inr(unfinished)} of {these} {'is' if unfinished == 1 else 'are'} not finished. " if unfinished > 0 else ""
+    )
+    if older > 0:
+        waiting += f"{'With' if waiting else 'Counting'} {mc.inr(older)} more from other dates, "
+        waiting += "this is everything open right now."
+    elif waiting:
+        waiting += "Nothing else is open."
+    from_orders = money["orders"] if money else 0
+    return {
+        "source": f"It starts with the customer: how {these} reached the shop, and where the goods had to go.",
+        "pace": "Every order that comes in has to go out. This is how deliveries kept up, day after day.",
+        "speed": f"{mc.inr(done)} of {these} {'has' if done == 1 else 'have'} been delivered. "
+        "This is how long those customers waited.",
+        "waiting": waiting or None,
+        "money": (
+            f"Finished orders bring in the money: ₹{mc.inr(from_orders)} of what came in was from orders."
+            if from_orders
+            else "This is the money that moved in the same period."
+        ),
+        "team": "Besides the orders, the team had other tasks to finish in this period.",
+        "settle": "The figures above are only as complete as the entries behind them. These still need someone.",
+    }
 
 
 def _share(part: int, whole: int) -> str:
@@ -448,10 +516,15 @@ def build(date_from: date, date_to: date, filters: dict | None = None) -> dict:
         }
     money = _part("payments", lambda: _money(date_from, date_to))
     bought = _part("purchase", lambda: _bought(date_from, date_to))
+    then = _dates(prev_from, prev_to)
     more["people"] = _part("delegation", lambda: _people(date_from, date_to))
     return {
         "range": {"from": date_from, "to": date_to, "days": days, "previous_from": prev_from, "previous_to": prev_to},
-        "words": _words(days, now, before, flow, wait, money, bought, more),
+        "words": {
+            **_words(days, now, before, flow, wait, money, bought, more, then, days == 1 and date_to == mc.today_ist()),
+            "links": _links(now, wait, money),
+            "compared": _compared(then, now, before, date_from <= mc.today_ist() <= date_to),
+        },
         "headline": now,
         "previous": before,
         "flow": flow,

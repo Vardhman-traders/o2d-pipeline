@@ -290,8 +290,8 @@ def _said(n, before, out, stages=(0, 0, 0), late=0, came=0, went=0):
 @pytest.mark.parametrize(
     "n,before,out,title",
     [
-        (108, 100, 107, "Orders are up 8% and deliveries kept pace"),
-        (50, 100, 20, "Orders are down 50% and deliveries fell behind"),
+        (108, 100, 107, "Orders are up 8% on the 30 days before and deliveries kept pace"),
+        (50, 100, 20, "Orders are down 50% on the 30 days before and deliveries fell behind"),
         (102, 100, 130, "Orders are steady and deliveries caught up"),
         (1234567, None, 1234567, "12,34,567 orders came in and deliveries kept pace"),
         (1, None, 1, "1 order came in and deliveries kept pace"),
@@ -306,7 +306,8 @@ def test_the_headline(n, before, out, title):
 def test_the_sentences():
     w = _said(108, 100, 107, stages=(5, 2, 0), late=3, came=1500000, went=200)
     assert w["lead"] == (
-        "108 orders came in, against 100 in the 30 days before, and 107 went out. Delivery usually takes 5 hours. "
+        "108 orders came in, against 100 in the 30 days before, and 107 went out, older orders included. "
+        "Delivery usually takes 5 hours. "
         "7 orders are open right now; the largest group, 5, is waiting here."
     )
     assert w["waiting"] == "7 orders are waiting, 3 of them for over 7 days"
@@ -314,6 +315,32 @@ def test_the_sentences():
     assert _said(0, None, 0, stages=(0, 1, 0), late=1)["waiting"] == "1 order is waiting for over 7 days"
     assert _said(3, None, 3)["waiting"] == "No order is waiting"
     assert _said(3, None, 3)["money"] == "No money was recorded in this period"
+
+
+def test_it_says_what_it_compares_with_and_how_the_parts_follow(client, db_conn, days, seed):
+    admin = login(client, db_conn, "admin")
+    day = days - timedelta(days=19)
+    _orders(client, db_conn, admin, day - timedelta(days=1), 1)
+    _orders(client, db_conn, admin, day, 2)
+    d = _story(client, admin, day)
+    before = dashboard._day(day - timedelta(days=1))
+    assert f"({before})" in d["words"]["lead"] and d["words"]["compared"] == f"▲ and ▼ compare with {before}."
+    assert str(d["range"]["previous_from"]) == str(d["range"]["previous_to"]) == str(day - timedelta(days=1))
+    links, unfinished = d["words"]["links"], d["headline"]["orders"] - d["headline"]["closed"]
+    assert links["waiting"].startswith(f"{unfinished} of these ")
+    older = d["waiting"]["orders"] - unfinished
+    assert (f"With {older} more from other dates" in links["waiting"]) == (older > 0)
+    today = _story(client, admin, days)["words"]
+    if "so far today" in today["title"]:  # a day still running is not judged against a whole one
+        assert "%" not in today["title"]
+        assert "Today is not over yet" in (today["compared"] or "Today is not over yet")
+
+
+def test_the_scorecards_add_up(client, db_conn, seed):
+    admin = login(client, db_conn, "admin")
+    k = client.get("/admin/orders/summary", headers=admin).json()
+    assert k["open"] + k["closed"] + k["cancelled"] == k["total"]
+    assert k["awaiting_godown"] + k["awaiting_dispatch"] + k["awaiting_receiving"] == k["open"]
 
 
 def test_the_sentences_over_the_breakdowns():

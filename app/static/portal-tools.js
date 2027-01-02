@@ -23,7 +23,7 @@ function openOrderAdd(options, onSaved) {
   const sel = (key) => [['', '-- select --'], ...(options[key] || []).map((v) => [v, v])];
   const d = new Date(), today = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
   formDialog({
-    title: 'Add order', submitLabel: 'Add order',
+    title: 'New order', submitLabel: 'Save order',
     fields: [
       { name: 'orderRcvdDate', label: 'Order date', type: 'date', value: today },
       { name: 'orderVia', label: 'Order via', type: 'select', options: sel('channel'), value: '' },
@@ -190,8 +190,8 @@ async function renderOrders(panel) {
   try { options = await api('/admin/orders/filter-options'); }
   catch (ex) { return panel.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
 
-  const st = { filter: {}, sort: 'order_date', dir: 'desc', offset: 0, limit: 50, seq: 0 };
-  const results = h('div');
+  const st = { filter: {}, sort: 'order_date', dir: 'desc', offset: 0, limit: S.ordersPerPage || 50, seq: 0 };
+  const results = h('div', { class: 'order-results' });
   const preset = S.ordersPreset;      // arriving from the Overview: the same orders it was talking about
   S.ordersPreset = null;
   const tools = orderTools('f', options, () => run(), { anyDate: true, preset });
@@ -227,12 +227,28 @@ async function renderOrders(panel) {
     notice.scrollIntoView({ block: 'nearest' });
   };
 
+  // Which rows of how many, and the pages. It stays at the bottom of the window, so the next page is always one click away.
+  function pager(total) {
+    if (!total) return h('div', { class: 'pager' }, h('span', { id: 'orderCount', text: 'No orders match these filters.' }));
+    const pages = Math.ceil(total / st.limit), at = Math.floor(st.offset / st.limit) + 1, last = Math.min(st.offset + st.limit, total);
+    const go = (n) => { st.offset = (n - 1) * st.limit; load().then(() => { if (results.getBoundingClientRect().top < 0) results.scrollIntoView(); }); };
+    const step = (text, label, n, key) => h('button', { type: 'button', class: 'btn small', 'data-go': key, 'aria-label': label, disabled: n < 1 || n > pages || null, text, onclick: () => go(n) });
+    const shown = [...new Set([1, at - 1, at, at + 1, pages])].filter((n) => n >= 1 && n <= pages);
+    const numbers = shown.flatMap((n, i) => [i && n - shown[i - 1] > 1 ? h('span', { 'aria-hidden': 'true', text: '…' }) : null,
+      h('button', { type: 'button', class: 'btn small page-n', 'data-go': 'p' + n, 'aria-label': 'Page ' + n, 'aria-current': n === at ? 'page' : null, text: fmtInt(n), onclick: () => go(n) })]);
+    const size = h('select', { id: 'perPage', 'aria-label': 'Orders on a page', onchange: () => { S.ordersPerPage = st.limit = Number(size.value); st.offset = 0; load(); } },
+      [25, 50, 100, 200].map((n) => h('option', { value: n, text: `${n} a page`, selected: n === st.limit })));
+    return h('div', { class: 'pager' }, h('span', { id: 'orderCount', role: 'status', text: `Showing ${fmtInt(st.offset + 1)}–${fmtInt(last)} of ${fmtInt(total)} orders` }), size,
+      pages > 1 ? h('nav', { 'aria-label': 'Pages' }, step('‹ Previous', 'Previous page', at - 1, 'prev'), numbers, step('Next ›', 'Next page', at + 1, 'next')) : h('span', { class: 'note', text: 'All on one page' }));
+  }
+
   const load = async () => {
     const seq = ++st.seq;  // a slow, older answer must never overwrite a newer one
-    results.replaceChildren(h('p', { class: 'note', text: 'Loading…' }));
+    if (results.childElementCount) results.classList.add('loading'); else results.replaceChildren(h('p', { class: 'note', text: 'Loading…' }));
     try {
       const data = await api('/admin/orders/search?' + queryFrom(st.filter, { sort: st.sort, dir: st.dir, limit: st.limit, offset: st.offset }));
       if (seq !== st.seq) return;
+      if (!data.rows.length && data.total) { st.offset = Math.floor((data.total - 1) / st.limit) * st.limit; return load(); }      // the last page became empty (a delete)
       // Click a column name to sort by it; click again to flip the direction.
       const head = h('tr', {}, ORDER_COLS.map(([k, l]) => h('th', { class: 'sortable' + (st.sort === k ? ' sorted' : ''), 'aria-sort': st.sort === k ? (st.dir === 'asc' ? 'ascending' : 'descending') : 'none' },
         h('button', { class: 'sort-btn', title: 'Sort by ' + l, 'data-sort': k,
@@ -251,14 +267,12 @@ async function renderOrders(panel) {
           canEditOrders ? null : h('button', { class: 'btn small', text: 'View', onclick: (e) => { e.stopPropagation(); openOrderDetail(r.sl_no); } }),
           canEditOrders ? h('button', { class: 'btn small', text: 'Edit', onclick: (e) => { e.stopPropagation(); openOrderEdit(r, options, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null,
           mayDelete ? h('button', { class: 'btn small danger', text: 'Delete', onclick: (e) => { e.stopPropagation(); deleteOrder(r, (n) => { showNotice(n); load(); loadKpis(); }); } }) : null))));
-      const last = Math.min(st.offset + st.limit, data.total);
-      const prev = h('button', { class: 'btn small', text: '‹ Previous', disabled: st.offset === 0 || null, onclick: () => { st.offset = Math.max(0, st.offset - st.limit); load(); } });
-      const next = h('button', { class: 'btn small', text: 'Next ›', disabled: last >= data.total || null, onclick: () => { st.offset += st.limit; load(); } });
+      const wasIn = results.contains(document.activeElement) && document.activeElement.closest('.pager') ? document.activeElement.dataset.go : null;
       results.replaceChildren(...[
-        h('p', { class: 'note', id: 'orderCount', text: data.total ? `Showing ${st.offset + 1}–${last} of ${fmtInt(data.total)} orders` : 'No orders match these filters.' }),
-        data.rows.length ? h('div', { class: 'table-wrap sticky-head' }, h('table', { id: 'ordersTable' }, h('thead', {}, head), h('tbody', {}, body))) : null,
-        data.total > st.limit ? h('div', { class: 'row', style: 'margin-top:10px' }, prev, next) : null].filter(Boolean));
-    } catch (ex) { results.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
+        data.rows.length ? h('div', { class: 'table-wrap sticky-head' }, h('table', { id: 'ordersTable' }, h('thead', {}, head), h('tbody', {}, body))) : null, pager(data.total)].filter(Boolean));
+      if (wasIn) (results.querySelector(`.pager [data-go="${wasIn}"]:not(:disabled)`) || results.querySelector('.pager [aria-current]'))?.focus({ preventScroll: true });
+    } catch (ex) { if (seq === st.seq) results.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
+    if (seq === st.seq) results.classList.remove('loading');
   };
 
   const exportXlsx = async (btn) => {
@@ -273,10 +287,28 @@ async function renderOrders(panel) {
   find.addEventListener('input', () => { clearTimeout(slTimer); slTimer = setTimeout(run, 400); });
   find.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(slTimer); run(); } });
 
-  // Counts for the current filters, in one line. Each is also a filter: press one to narrow the whole page to it.
-  const kpis = h('div', { class: 'count-row', id: 'orderKpis', role: 'group', 'aria-label': 'Show' });
-  const COUNTS = [['open', 'Open', 'Everything still running'], ['closed', 'Closed', 'Delivered, received and payment noted'], ['cancelled', 'Cancelled', 'Cancelled orders'],
-    ['active', 'Not archived', 'Open and recently closed orders'], ['archived', 'Archived', 'Closed or cancelled, and at least 7 days old'], ['total', 'All orders', 'Everything, archived included']];
+  // The scorecards. Each is also a filter: press one to narrow the whole page to it, press it again to go back to the open orders.
+  const kpis = h('div', { class: 'score-row', id: 'orderKpis', role: 'group', 'aria-label': 'Show' });
+  const pickView = (key) => { view = view === key ? 'open' : key; run(); };
+  const card = (key, label, k, title, ...more) => h('div', { class: 'score k-' + key + (view === key ? ' on' : '') },
+    h('button', { type: 'button', class: 'score-main', 'data-view': key, 'aria-pressed': String(view === key), title, onclick: () => pickView(key) },
+      h('span', { class: 'score-label', text: label }), h('b', { class: 'k-value', text: fmtInt(k[key]) })), more);
+  const note = (...parts) => h('div', { class: 'score-note' }, parts);
+  const part = (text, on, onclick) => h('button', { type: 'button', class: 'linklike', 'aria-pressed': on ? 'true' : null, text, onclick });
+  function cards(k) {
+    const stages = [['Awaiting godown', k.awaiting_godown, 's-godown', 'godown'], ['Awaiting dispatch', k.awaiting_dispatch, 's-dispatch', 'dispatch'], ['Awaiting receiving', k.awaiting_receiving, 's-receiving', 'receiving']].filter(([, n]) => n);
+    const toStage = (stage) => { view = 'open'; tools.set('stage', [stage]); };
+    const share = (n) => (k.total ? fmtPct(n / k.total) + ' of all' : '');
+    return [
+      card('open', 'Open', k, 'Everything still running',
+        h('div', { class: 'score-bar', 'aria-hidden': 'true' }, stages.map(([, n, cls]) => h('i', { class: cls, style: `flex-grow:${n}` }))),
+        note(stages.map(([stage, n, cls, word]) => h('button', { type: 'button', class: 'score-stage', title: 'Show only: ' + stage, onclick: () => toStage(stage) }, h('i', { class: cls, 'aria-hidden': 'true' }), `${fmtInt(n)} ${word}`))),
+        k.oldest_open_days > 7 ? h('span', { class: 'score-late', text: `Oldest: ${fmtInt(k.oldest_open_days)} days` }) : null),
+      card('closed', 'Closed', k, 'Delivered, received and payment noted', note(h('span', { text: share(k.closed) }), h('span', { text: fmtMoney(k.closed_amount) + ' received' }))),
+      card('cancelled', 'Cancelled', k, 'Cancelled orders', note(h('span', { text: share(k.cancelled) }))),
+      card('archived', 'Archived', k, 'Closed or cancelled, and at least 7 days old', note(part(`${fmtInt(k.active)} not archived yet`, view === 'active', () => pickView('active')))),
+      card('total', 'All orders', k, 'Everything, archived included', note(h('span', { text: find.value.trim() ? 'matching your search, any date' : tools.periodName() })))];
+  }
   let kpiSeq = 0;
   const loadKpis = async () => {
     const seq = ++kpiSeq;
@@ -284,18 +316,17 @@ async function renderOrders(panel) {
       const k = await api('/admin/orders/summary?' + queryFrom(collect(), {}));
       if (seq !== kpiSeq) return;
       const had = kpis.contains(document.activeElement);
-      kpis.replaceChildren(...COUNTS.map(([key, label, title]) => h('button', { type: 'button', class: 'count k-' + key, 'data-view': key, 'aria-pressed': String(view === key), title,
-        onclick: () => { view = view === key ? 'open' : key; run(); } }, label, h('b', { class: 'k-value', text: fmtInt(k[key]) }))));
+      kpis.replaceChildren(...cards(k));
       if (had) kpis.querySelector('[aria-pressed="true"]')?.focus();
     } catch { kpis.replaceChildren(); }
   };
   const photosBtn = h('button', { type: 'button', class: 'btn', id: 'photoCheckBtn', text: 'Photo check', title: 'Orders with a missing photo, or the same photo on different orders', onclick: () => openPhotoCheck(tools.range()) });
-  const addBtn = canManageOrders() ? h('button', { type: 'button', class: 'btn', id: 'addOrderBtn', text: 'Add order',
+  // One way to add an order. Whoever has the Shop screen uses the New order button at the top (F8); only a manager without it gets one here.
+  const addBtn = canManageOrders() && !VTShell.canOrder() ? h('button', { type: 'button', class: 'btn', id: 'addOrderBtn', text: 'New order',
     onclick: () => openOrderAdd(options, (n) => { showNotice(n); run(); }) }) : null;
-  panel.replaceChildren(notice, kpis, results);
+  panel.replaceChildren(notice, tools.applied, kpis, results);
   if (!panel.isConnected) return;
   S.toolsSlot.replaceChildren(...tools.nodes, find);
-  S.filtersSlot.replaceChildren(tools.panel);
   S.actionsSlot.replaceChildren(...[photosBtn, addBtn, exportBtn].filter(Boolean));
   run();
 }

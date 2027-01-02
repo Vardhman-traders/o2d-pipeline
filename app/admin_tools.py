@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import access, bulk, bulk_entities, bulk_modules, db, modcommon as mc, timeline
 from .admin import ADMIN, EXPORT_COLUMNS, IST_COLS, audit
-from .order_filters import BILL_KINDS, SALE_KINDS, SORTS, VIEWS, filter_from_query, build_where
+from .order_filters import AGE_DAYS, BILL_KINDS, SALE_KINDS, SORTS, VIEWS, filter_from_query, build_where
 
 router = APIRouter(prefix="/admin", tags=["admin-tools"])
 IST = ZoneInfo("Asia/Kolkata")
@@ -82,7 +82,12 @@ def orders_summary(request: Request, viewer=Depends(access.require_page("dashboa
                     "count(*) FILTER (WHERE v.archived_at IS NOT NULL) AS archived, "
                     f"count(*) FILTER (WHERE {VIEWS['in_progress']}) AS in_progress, "
                     "count(*) FILTER (WHERE v.stage = 'Closed') AS closed, "
-                    f"count(*) FILTER (WHERE {VIEWS['cancelled']}) AS cancelled "
+                    f"count(*) FILTER (WHERE {VIEWS['cancelled']}) AS cancelled, "
+                    f"count(*) FILTER (WHERE {VIEWS['open']} AND v.stage = 'Awaiting godown') AS awaiting_godown, "
+                    f"count(*) FILTER (WHERE {VIEWS['open']} AND v.stage = 'Awaiting dispatch') AS awaiting_dispatch, "
+                    f"count(*) FILTER (WHERE {VIEWS['open']} AND v.stage = 'Awaiting receiving') AS awaiting_receiving, "
+                    f"max({AGE_DAYS}) FILTER (WHERE {VIEWS['open']}) AS oldest_open_days, "
+                    "COALESCE(sum(v.amount_received) FILTER (WHERE v.stage = 'Closed'), 0) AS closed_amount "
                     f"{ORDERS_FROM} WHERE {where}", params)
         return cur.fetchone()
 

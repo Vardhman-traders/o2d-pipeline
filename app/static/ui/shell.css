@@ -45,7 +45,6 @@ dialog.vs-dialog .vs-done { display: inline-flex; color: #11603f; }
 .vs-side .vs-who { margin-top: auto; padding: 14px 12px 4px; font-size: 14px; }
 .vs-side .vs-name { color: #fff; font-weight: 600; }
 .vs-side .vs-role { text-transform: capitalize; }
-.vs-side .vs-who button { display: block; padding: 6px 0; border: 0; background: none; color: #fff; font: inherit; text-decoration: underline; cursor: pointer; }
 .vs-kbd { display: inline-block; padding: 0 6px; border: 1px solid var(--vs-ctl); border-bottom-width: 2px; border-radius: 5px; background: #fff; color: var(--vs-ink);
   font: 600 13px/1.5 var(--vs-font); white-space: nowrap; }
 

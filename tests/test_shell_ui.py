@@ -270,8 +270,11 @@ def test_the_godown_on_a_phone(browser, base_url, migrated_db_url):
     assert page.evaluate("document.documentElement.scrollWidth") <= 390  # nothing runs off the side
     expect(page.locator(".vs-lock, #revampBtn")).to_have_count(0)  # the locks are the admin's
     expect(page.locator("#newOrderBtn, #tileSetup, #tileDashboard")).to_have_count(0)
+    page.click("#accountBtn")  # who is signed in: top right, also on a phone
+    expect(page.locator("#accountMenu")).to_contain_text("Phone Person")
+    page.keyboard.press("Escape")
+    expect(page.locator("#accountMenu")).to_be_hidden()
     page.click("#menuBtn")
-    expect(page.locator(".vs-drawer")).to_contain_text("Phone Person")
     expect(page.locator(".vs-drawer")).not_to_contain_text("Setup")
     page.keyboard.press("Escape")
     page.keyboard.press("F8")
@@ -341,9 +344,66 @@ def test_signing_in_by_keyboard_in_the_design_font(browser, base_url, width):
     expect(page.locator(".home-head")).to_be_visible(timeout=8000)
 
 
+def test_every_table_of_the_overview_stays_inside_its_frame(boss, base_url):
+    _new_order(boss, base_url)
+    boss.keyboard.press("Alt+2")
+    expect(boss.locator(".journey li").first).to_contain_text("Orders placed", timeout=8000)
+    for button in boss.locator(".report figcaption .linklike").all():
+        button.click()
+    inside = boss.evaluate("""() => [...document.querySelectorAll('.report .table-wrap')].map((w) => {
+        const t = w.querySelector('table').getBoundingClientRect(), f = w.getBoundingClientRect();
+        const scrolls = getComputedStyle(w).overflowY === 'auto';
+        return t.bottom <= f.bottom + 1 || (scrolls && w.scrollHeight > w.clientHeight); })""")
+    assert len(inside) >= 4 and all(inside)
+
+
+def test_a_manager_without_the_shop_screen_gets_one_new_order_button_too(browser, base_url, migrated_db_url):
+    from app import auth
+
+    name, errors = "mg_" + uuid.uuid4().hex[:6], []
+    with psycopg2.connect(migrated_db_url) as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO dim_user (username, password_hash, role, display_name, must_change_password) "
+            "VALUES (%s, %s, 'accounts', 'Order Manager', false) RETURNING user_key",
+            (name, auth.hash_password(PW)),
+        )
+        key = cur.fetchone()[0]
+        for page_key in ("dashboard_orders", "o2d_manage"):
+            cur.execute(
+                "INSERT INTO user_page_access (user_key, page_key, allowed) VALUES (%s, %s, true)", (key, page_key)
+            )
+    conn.close()
+    page = _sign_in(browser, base_url, name, errors)
+    page.goto(base_url + "#dashboard/orders")
+    expect(page.locator("#orderCount")).to_be_visible(timeout=8000)
+    expect(page.locator("#newOrderBtn")).to_have_count(0)
+    page.get_by_role("button", name="New order").click()  # strict: there is exactly one
+    expect(page.locator("dialog h2")).to_have_text("New order")
+    assert not errors, errors
+
+
+def test_pages_of_orders_and_one_way_to_add_one(boss, base_url):
+    for _ in range(30):
+        _new_order(boss, base_url)
+    boss.goto(base_url + "#dashboard/orders")
+    boss.locator("#orderKpis .k-total .score-main").click(timeout=8000)
+    boss.select_option("#f_period", "any")
+    boss.select_option("#perPage", "25")
+    expect(boss.locator("#ordersTable tbody tr")).to_have_count(25, timeout=8000)
+    first = boss.locator("#ordersTable tbody tr td").first.inner_text()
+    boss.locator('.pager [data-go="next"]').click()
+    expect(boss.locator("#orderCount")).to_contain_text("Showing 26–", timeout=8000)
+    expect(boss.locator('.pager [data-go="next"], .pager [aria-current]').first).to_be_visible()
+    expect(boss.locator("#ordersTable tbody tr td").first).not_to_have_text(first)
+    expect(boss.locator(".pager [aria-current]")).to_have_text("2")
+    expect(boss.get_by_role("button", name="New order")).to_have_count(1)  # the one at the top; no second form here
+    expect(boss.locator("#addOrderBtn")).to_have_count(0)
+
+
 def test_signing_out_leaves_no_menu_behind(boss, base_url):
     boss.keyboard.press("Alt+0")
     expect(boss.locator("#panel table")).to_be_visible(timeout=8000)
+    boss.click("#accountBtn")
     boss.get_by_role("button", name="Sign out").click()
     expect(boss.locator(".login-screen")).to_be_visible()
     expect(boss).to_have_url(base_url)
