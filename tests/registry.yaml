@@ -429,6 +429,7 @@ entries:
       - tests/test_shell.py::test_one_broken_count_does_not_take_home_away
       - tests/test_shell.py::test_search_finds_an_order_by_number_and_by_address
       - tests/test_shell.py::test_an_exact_bill_number_comes_first
+      - tests/test_shell.py::test_the_font_is_served_by_the_app_and_allowed_on_every_page
       - tests/test_shell.py::test_shared_helpers_have_one_copy
   - id: SHELL-2
     what: Common structure in the browser - side menu, Ctrl+K, Alt keys, F1, F2, F8, Enter; the same on pages not rebuilt yet; nothing half typed is lost
@@ -444,4 +445,5 @@ entries:
       - tests/test_shell_ui.py::test_the_hidden_keys_still_reach_the_server
       - tests/test_shell_ui.py::test_the_menu_button_fits_in_the_order_screens_bar
       - tests/test_shell_ui.py::test_a_key_pressed_before_the_menu_has_loaded_is_not_lost
+      - tests/test_shell_ui.py::test_signing_in_by_keyboard_in_the_design_font
       - tests/test_shell_ui.py::test_signing_out_leaves_no_menu_behind

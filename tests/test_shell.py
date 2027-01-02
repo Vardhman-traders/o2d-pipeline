@@ -2,6 +2,7 @@
 """The common structure (app/shell.py): the menu, "Needs you today" on Home and the Ctrl+K search.
 They show a person only what the person's rights open, and Home counts exactly what the screens themselves list."""
 
+import re
 import uuid
 from datetime import date, timedelta
 
@@ -214,6 +215,19 @@ def test_an_exact_bill_number_comes_first(client, db_conn, seed):
     assert add(client, admin, date.today(), bill_no(), shippingLocation="Near shop " + dc)["success"]
     titles = [r["title"] for r in client.get("/app/search", params={"q": dc}, headers=admin).json()["results"]]
     assert len(titles) == 2 and titles[0].startswith(dc)
+
+
+# ------------------------------------------------------------------ the font
+def test_the_font_is_served_by_the_app_and_allowed_on_every_page(client):
+    css = client.get("/ui/shell.css").text
+    files = re.findall(r"url\((fonts/[^)]+)\)", css)
+    assert len(files) == 2
+    for f in files:
+        r = client.get("/ui/" + f)
+        assert r.status_code == 200 and r.content[:4] == b"wOF2" and r.headers["content-type"] == "font/woff2"
+        assert "immutable" in r.headers["cache-control"]
+    for page in ("/", "/sales/", "/payments/", "/decor/", "/attendance/dashboard.html"):
+        assert "font-src 'self'" in client.get(page).headers["content-security-policy"], page
 
 
 # ------------------------------------------------------------------ one copy of each shared rule

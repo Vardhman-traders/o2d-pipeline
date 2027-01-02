@@ -54,14 +54,35 @@ button, input, select { font: inherit; color: inherit; }
 
 /* ---------- cards, buttons, forms ---------- */
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow-sm); }
-.center-card { max-width: 420px; margin: 0 auto; padding: 34px 30px; box-shadow: var(--shadow-lg); border-radius: 20px; }
-.center-card h1 { font-size: 21px; text-align: center; margin: 14px 0 4px; font-weight: 750; }
-.center-card .sub { text-align: center; color: var(--ink-2); margin-bottom: 22px; font-size: 13.5px; }
-.logo { width: 58px; height: 58px; border-radius: 16px; margin: 0 auto; display: grid; place-items: center;
-  background: var(--brand-gradient); color: #fff; font-weight: 800; font-size: 18px; box-shadow: var(--shadow-md); }
-.login-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center;
-  background: var(--brand-gradient); padding: 24px; position: relative; overflow: hidden; }
-.login-screen .center-card { position: relative; z-index: 1; background: var(--surface); }
+
+/* sign in, and change password */
+.login-screen { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: minmax(320px, 5fr) 7fr; background: var(--surface); }
+.login-brand { display: flex; flex-direction: column; justify-content: space-between; gap: 40px; padding: 44px; background: var(--navy); color: #fff; }
+.login-name { display: flex; align-items: center; gap: 14px; }
+.login-name strong { font-size: 28px; font-weight: 700; line-height: 1; }
+.logo { width: 48px; height: 48px; border-radius: 10px; display: grid; place-items: center; background: #fff; color: var(--navy); font-weight: 800; font-size: 19px; }
+.login-main { display: grid; align-items: center; justify-items: center; padding: 40px 28px; }
+.login-box { width: 100%; max-width: 400px; }
+.login-box h1 { margin-bottom: 24px; font-size: 34px; font-weight: 700; line-height: 1.1; }
+.login-box .sub { margin: -14px 0 22px; color: var(--ink-2); font-size: 16px; }
+.login-box .field { margin-bottom: 18px; }
+.login-box .field label { font-size: 15px; font-weight: 600; color: var(--ink); }
+.login-box .field input { width: 100%; min-height: 50px; padding: 8px 14px; font-size: 18px; }
+.login-box .btn { min-height: 50px; font-size: 17px; }
+.login-box .login-go { width: 100%; }
+.login-box .msg { margin: 0 0 10px; min-height: 0; font-size: 15.5px; font-weight: 600; }
+.login-pass { position: relative; }
+.login-box .login-pass input { padding-right: 76px; }
+.login-show { position: absolute; right: 5px; top: 5px; height: 40px; padding: 0 12px; border: 0; border-radius: 6px; background: none; color: var(--accent); font-weight: 600; cursor: pointer; }
+.login-show:hover { background: var(--wash); }
+.login-caps { margin-top: 6px; color: var(--warn); font-size: 15px; font-weight: 600; }
+.login-help { margin-top: 20px; color: var(--ink-2); font-size: 15px; }
+@media (max-width: 760px) {
+  .login-screen { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .login-brand { gap: 20px; padding: 20px; }
+  .login-main { align-items: start; padding: 28px 20px; }
+  .login-box h1 { font-size: 28px; margin-bottom: 18px; }
+}
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; border: 1px solid var(--axis); background: var(--surface);
@@ -271,7 +292,6 @@ tbody tr:hover { background: var(--wash); }
   .tile .value { font-size: 24px; }
   .tile.hero .value { font-size: 40px; }
   .bar-row { grid-template-columns: minmax(60px, 40%) 1fr auto; }
-  .center-card { padding: 26px 20px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
@@ -472,15 +492,12 @@ th.sorted .sort-arrow, th.sorted .sort-btn { opacity: 1; color: var(--accent); }
 .collapse-body[hidden] { display: none; }
 .collapse-body > :first-child { margin-top: 14px; }
 
-/* login page: mark attendance without signing in - the big button above the sign-in form */
-.mark-attendance-cta { display: grid; justify-items: center; gap: 2px; margin: 18px 0 6px; padding: 20px 16px; border-radius: var(--radius);
-  background: var(--accent); color: #fff; text-decoration: none; font-size: 26px; font-weight: 800; letter-spacing: .04em; text-align: center; }
-.mark-attendance-cta:hover { filter: brightness(1.08); }
-.mark-attendance-cta:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
-.mark-attendance-cta small { font-size: 13px; font-weight: 500; letter-spacing: 0; opacity: .85; }
-.mark-attendance-icon { font-size: 34px; line-height: 1; }
-.login-or { display: flex; align-items: center; gap: 10px; margin: 14px 0 6px; color: var(--ink-2); font-size: 13px; }
-.login-or::before, .login-or::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
+/* login page: staff mark attendance without signing in, mostly on a phone, so it is big and comes first */
+.mark-attendance-cta { display: flex; align-items: center; gap: 16px; padding: 20px 22px; border-radius: var(--radius); background: #fff; color: var(--navy); text-decoration: none; }
+.mark-attendance-cta:hover { background: var(--wash); }
+.mark-attendance-cta svg { flex: none; color: var(--accent); }
+.mark-attendance-cta strong { display: block; font-size: 24px; font-weight: 700; line-height: 1.15; }
+.mark-attendance-cta small { font-size: 16px; color: var(--ink-2); }
 
 /* Setup > Access & permissions: areas and levels */
 #areaMatrix .group-row th, #areaPersonTable .group-row th, #levelGuideTable .group-row th { background: var(--wash, #eef2ff); text-align: left; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; }

@@ -121,6 +121,11 @@ def test_a_form_is_filled_and_saved_without_the_mouse(boss, base_url):
     boss.keyboard.type("Key Board")
     boss.keyboard.press("Enter")
     boss.keyboard.type(name)
+    boss.keyboard.press("Alt+1")
+    expect(boss.locator("#vsLeave")).to_be_visible()
+    boss.keyboard.press("Enter")
+    expect(boss.locator("#vsLeave")).to_have_count(0)
+    expect(boss.locator("dialog input").nth(1)).to_be_focused()  # back in the box the person was in, not the first one
     boss.keyboard.press("Shift+Enter")
     expect(boss.locator("dialog input").first).to_be_focused()
     boss.keyboard.press("Alt+1")  # a slip of the finger does not lose what was typed
@@ -251,6 +256,32 @@ def test_a_key_pressed_before_the_menu_has_loaded_is_not_lost(boss, base_url):
     boss.goto(base_url + "sales/", wait_until="domcontentloaded")
     boss.keyboard.press("Alt+1")
     expect(boss.locator(".home-head")).to_be_visible(timeout=8000)
+
+
+@pytest.mark.parametrize("width", [1366, 390])
+def test_signing_in_by_keyboard_in_the_design_font(browser, base_url, width):
+    ctx = browser.new_context(viewport={"width": width, "height": 800})
+    ctx.route(lambda url: not url.startswith(base_url), lambda route: route.abort())  # nothing may come from outside
+    page = ctx.new_page()
+    page.goto(base_url)
+    expect(page.locator("#loginUser")).to_be_focused()
+    expect(page.locator("#markAttendanceBtn")).to_be_in_viewport()
+    expect(page.locator(".login-go")).to_be_in_viewport()
+    assert page.evaluate("document.fonts.ready.then(() => document.fonts.check(\"16px 'Anek Latin'\"))")
+    assert page.evaluate("[...document.fonts].some((f) => f.family.includes('Anek') && f.status === 'loaded')")
+    assert page.evaluate("document.documentElement.scrollWidth") <= width
+    page.keyboard.type("ui_admin")
+    page.keyboard.press("Enter")
+    expect(page.locator("#loginPass")).to_be_focused()
+    page.keyboard.type("not the password")
+    page.keyboard.press("Enter")
+    expect(page.locator(".login-box .msg.error")).not_to_be_empty(timeout=8000)
+    expect(page.locator("#loginPass")).to_be_focused()
+    page.keyboard.type(PW)
+    page.click("#showPassword")
+    expect(page.locator("#loginPass")).to_have_attribute("type", "text")
+    page.keyboard.press("Enter")
+    expect(page.locator(".home-head")).to_be_visible(timeout=8000)
 
 
 def test_signing_out_leaves_no_menu_behind(boss, base_url):

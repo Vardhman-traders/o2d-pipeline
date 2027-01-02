@@ -1,4 +1,5 @@
 """Code Blue API. Run: uvicorn app.main:app"""
+import mimetypes
 import os
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
@@ -41,14 +42,17 @@ app = FastAPI(title="Code Blue API", lifespan=lifespan,
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://*.r2.cloudflarestorage.com; "   # order photos (signed R2 links)
-       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+       "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+mimetypes.add_type("font/woff2", ".woff2")   # Python's own list lacks it, on Render too
 
 # The Payments / Delegation / Purchase screens keep their original look, which uses Tailwind, Chart.js, jsPDF, SheetJS and
 # Font Awesome. The scripts are served from this app (static/vendor), so script-src stays "self"; only stylesheets and fonts
 # may come from the two CDNs that host Font Awesome and Google Fonts.
 MODULE_PATHS = ("/payments", "/delegation", "/purchase", "/decor", "/attendance")
 CSP_MODULE = ("default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com "
-              "https://fonts.googleapis.com; font-src https://cdnjs.cloudflare.com https://fonts.gstatic.com data:; "
+              "https://fonts.googleapis.com; "
+              "font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com data:; "
               "img-src 'self' data: blob: https://*.r2.cloudflarestorage.com; connect-src 'self'; frame-ancestors 'none'; "
               "base-uri 'none'; form-action 'self'")
 
@@ -72,6 +76,8 @@ async def security_headers(request, call_next):
     if request.url.path.startswith(("/app/", "/auth", "/admin", "/access", "/orders", "/lookups", "/people", "/links",
                                     "/o2d", "/sales", "/payments", "/delegation", "/checklist", "/purchase", "/decor", "/attendance")):
         response.headers["Cache-Control"] = "no-store"
+    elif path.endswith(".woff2"):   # the version is in the file name, so a browser may keep it for good
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     elif request.url.path.endswith((".js", ".css")):
         # No build-time hashing on these files, so without this a browser can keep running JS/CSS from
         # before the latest deploy. no-cache still allows a fast 304, it just forces revalidation first.

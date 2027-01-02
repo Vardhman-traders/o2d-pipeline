@@ -239,15 +239,28 @@ function secretDialog(title, intro, secret) {
 }
 
 // ------------------------------------------------------------------ login + password
+// The frame of both pages: what the app is on the left (on top on a phone), the form on the right.
+const signInFrame = (aside, ...form) => h('div', { class: 'login-screen' },
+  h('div', { class: 'login-brand' }, h('div', { class: 'login-name' }, h('span', { class: 'logo', text: 'VT' }), h('strong', { text: 'Code Blue' })), aside),
+  h('main', { class: 'login-main' }, h('div', { class: 'login-box' }, ...form)));
+
 function showLogin(message) {
   const err = h('div', { class: 'msg error', role: 'alert', text: message || '' });
   const user = h('input', { type: 'text', autocomplete: 'username', required: true, autofocus: true });
   const pass = h('input', { type: 'password', autocomplete: 'current-password', required: true });
-  const btn = h('button', { type: 'submit', class: 'btn primary', style: 'width:100%', text: 'Sign in' });
+  const btn = h('button', { type: 'submit', class: 'btn primary login-go', text: 'Sign in' });
+  const show = h('button', { type: 'button', class: 'login-show', id: 'showPassword', 'aria-pressed': 'false', text: 'Show', onclick: () => {
+    const open = pass.type === 'password';
+    pass.type = open ? 'text' : 'password'; show.textContent = open ? 'Hide' : 'Show'; show.setAttribute('aria-pressed', String(open)); pass.focus();
+  } });
+  const caps = h('p', { class: 'login-caps', id: 'capsNote', role: 'status' });
   const form = h('form', {},
-    h('div', { class: 'field' }, h('label', { text: 'Username' }), user),
-    h('div', { class: 'field' }, h('label', { text: 'Password' }), pass),
-    btn, err);
+    h('div', { class: 'field' }, h('label', { for: 'loginUser', text: 'Username' }), user),
+    h('div', { class: 'field' }, h('label', { for: 'loginPass', text: 'Password' }), h('div', { class: 'login-pass' }, pass, show), caps),
+    err, btn);
+  user.id = 'loginUser'; pass.id = 'loginPass';
+  user.addEventListener('keydown', (e) => { if (e.key === 'Enter' && user.value && !pass.value) { e.preventDefault(); pass.focus(); } });
+  pass.addEventListener('keyup', (e) => { if (e.getModifierState) caps.textContent = e.getModifierState('CapsLock') ? 'Caps Lock is on.' : ''; });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     btn.disabled = true; err.textContent = '';
@@ -258,17 +271,15 @@ function showLogin(message) {
       sessionStorage.setItem('vt_token', S.token);
       S.user = null; // route() loads the full profile from /auth/me
       route();
-    } catch (ex) { err.textContent = ex.message; btn.disabled = false; pass.value = ''; }
+    } catch (ex) { err.textContent = ex.message; btn.disabled = false; pass.value = ''; pass.focus(); }
   });
-  mount(h('div', { class: 'login-screen' }, h('div', { class: 'card center-card' }, h('div', { class: 'logo', text: 'VT' }),
-    h('h1', { text: 'Code Blue' }),
+  mount(signInFrame(
     // Staff mark attendance without signing in: the employee check-in page is open (the owner dashboard is not part of this).
     // It sits above the sign-in form, big, so nobody has to look for it.
     h('a', { class: 'mark-attendance-cta', id: 'markAttendanceBtn', href: '/attendance/' },
-      h('span', { class: 'mark-attendance-icon', text: '🕘' }), h('span', { text: 'MARK ATTENDANCE' }),
-      h('small', { text: 'No sign-in needed' })),
-    h('div', { class: 'login-or', text: 'or sign in to the portal' }),
-    h('p', { class: 'sub', text: 'Sign in to your sales & operations portal' }), form)));
+      VTShell.icon('clock', 34), h('span', {}, h('strong', { text: 'Mark attendance' }), h('small', { text: 'No sign-in needed' }))),
+    h('h1', { text: 'Sign in' }), form, h('p', { class: 'login-help', text: 'Forgot your password? Ask the administrator to reset it.' })));
+  user.focus();
 }
 
 function showChangePassword(forced) {
@@ -294,9 +305,8 @@ function showChangePassword(forced) {
       route();
     } catch (ex) { err.textContent = ex.message; btn.disabled = false; }
   });
-  mount(h('div', { class: 'login-screen' }, h('div', { class: 'card center-card' }, h('div', { class: 'logo', text: 'VT' }),
-    h('h1', { text: 'Change your password' }),
-    h('p', { class: 'sub', text: forced ? 'You must choose a new password before continuing.' : 'Choose a new password.' }), form)));
+  mount(signInFrame(null, h('h1', { text: 'Change your password' }),
+    h('p', { class: 'sub', text: forced ? 'You must choose a new password before continuing.' : 'Choose a new password.' }), form));
 }
 
 // ------------------------------------------------------------------ shell

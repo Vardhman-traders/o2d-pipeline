@@ -110,7 +110,8 @@ window.VTShell = (() => {
       const dlg = windowOf('vs-small', 'Leave this screen?', el('div', { class: 'vs-pad' }, el('h2', { class: 'vs-h', text: 'Leave this screen?' }),
         el('p', { class: 'vs-p', text: 'What you typed here is not saved yet.' }), el('div', { class: 'vs-acts' }, stay, go)));
       stay.focus();
-      dlg.addEventListener('close', () => { if (!leave) box.focus(); resolve(leave); });
+      // Staying: the browser has already put the cursor back where it was; only if it was nowhere, the unsaved box gets it.
+      dlg.addEventListener('close', () => { if (!leave && document.activeElement === document.body) box.focus(); resolve(leave); });
     });
   }
 
