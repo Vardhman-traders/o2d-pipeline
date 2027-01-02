@@ -133,6 +133,7 @@ window.VTShell = (() => {
   function newOrder() {
     if (!canOrder()) return toast('You do not have the Shop screen, so you cannot place orders.');
     const form = document.querySelector('form[data-new-order]');
+    if (form) form.dispatchEvent(new Event('neworder'));      // a screen that has folded its form away opens it again
     if (st.portal && visible(form) && !topDialog()) return firstEmpty(form).focus();      // already there: nothing typed is lost
     return open('/#o2d/shop');
   }

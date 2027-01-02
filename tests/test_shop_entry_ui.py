@@ -117,6 +117,53 @@ def test_an_order_is_found_opened_and_edited_by_keyboard(boss, base_url):
     assert (o["shippingLocation"], o["orderVia"], o["typeOfSubmission"]) == ("Model Town", "Call", "Challan")
 
 
+def _closed_order(page, base_url):
+    """An order taken through every stage by the real calls: godown, delivery, receiving."""
+    dc = _new_order(page, base_url, "Closed Lane")
+    (o,) = _saved(page, base_url, dc)
+    token = page.evaluate("sessionStorage.getItem('vt_token')")
+    head, got = {"Authorization": "Bearer " + token}, {}
+    for key, kind in (("deliveryStatus", "delivery-statuses"), ("paymentStatus", "payment-statuses")):
+        name = f"{kind[:3]} {dc}"
+        made = page.request.post(base_url + "admin/lookups/" + kind, headers=head, data={"name": name})
+        assert made.ok, made.text()
+        got[key] = name
+    today = date.today().isoformat()
+    form = {**got, "materialDeliveryDateTime": today + "T10:00", "dateOfReceiving": today}
+    r = page.request.put(f"{base_url}o2d/orders/{o['slNo']}/admin", headers=head, data=form)
+    assert r.json()["success"], r.text()
+    (o,) = _saved(page, base_url, dc)
+    assert o["stage"] == "Closed"
+    return dc
+
+
+def test_a_closed_order_is_not_listed_but_found_and_changed(boss, base_url):
+    dc, other = _closed_order(boss, base_url), _new_order(boss, base_url, "Open Lane")
+    boss.goto(base_url + "#o2d/shop")
+    expect(boss.locator("#shopTable")).to_be_visible(timeout=12000)
+    token = boss.evaluate("sessionStorage.getItem('vt_token')")
+    listed = boss.request.get(base_url + "o2d/shop", headers={"Authorization": "Bearer " + token}).json()[
+        "recentOrders"
+    ]
+    still = [o for o in listed if o["nowAt"]]
+    assert dc not in [o["dcNo"] for o in still] and other in [o["dcNo"] for o in still]
+    expect(boss.locator("[data-view=all] b")).to_have_text(f"{len(still):,}")
+    boss.locator("#so_address").fill("half typed")
+    boss.fill("#shopFind", dc)
+    line = boss.locator("#shopTable tbody tr")
+    expect(line).to_have_count(1, timeout=8000)
+    expect(line).to_contain_text("Closed")
+    expect(boss.locator("#so_address")).to_be_hidden()  # the new order folds away while a search is on
+    line.get_by_role("button", name="Edit").click()  # a manager may change a closed order
+    boss.locator("dialog .field", has_text="Remarks").locator("input").fill("Changed after closing")
+    boss.keyboard.press("F2")
+    expect(line).to_contain_text("Changed after closing", timeout=8000)  # the search stays on, with the new text
+    boss.keyboard.press("F8")
+    expect(boss.locator("#so_address")).to_have_value("half typed")
+    expect(boss.locator("#so_via")).to_be_focused()
+    expect(boss.locator("#shopFind")).to_have_value("")
+
+
 def test_a_missing_number_is_entered_or_closed(boss, base_url, migrated_db_url):
     from tests.test_o2d_screens import ensure_date
 

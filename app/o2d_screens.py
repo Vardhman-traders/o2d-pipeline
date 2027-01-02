@@ -388,6 +388,41 @@ def is_closed(o: dict) -> bool:
     return (_delivered(o) and _received(o)) or _is_cancelled_type(o)
 
 
+# What each work screen does, in one sentence. An open order is always on exactly one of these four (see whereabouts).
+SCREEN_DOES = {
+    "godown": "Gets the goods ready, then picks who sends them out.",
+    "godown_dispatch": "Sends out goods from the godown and enters the delivery.",
+    "receiving": "After a godown delivery, enters the receiving date and payment.",
+    "shop_dispatch": "Sends out goods from the shop, then enters the receiving date and payment.",
+}
+
+
+def work_screens() -> list[dict]:
+    """The four work screens in the order the goods move, under the names used in the menu."""
+    names = {s["view"]: s["label"] for s in access.O2D_SCREENS}
+    return [{"view": v, "name": names[v], "does": does} for v, does in SCREEN_DOES.items()]
+
+
+def whereabouts(o: dict, today: date | None = None) -> dict:
+    """The one work screen an open order is on, what has to be done there, and for how many days it has waited:
+    {"nowAt", "todo", "waitingDays"}, all None once nothing is left to do. The same rules as the screens' own lists.
+    The days count from the order date until the goods are delivered, and from the delivery after that."""
+    side = _side(o)
+    if is_closed(o):
+        return {"nowAt": None, "todo": None, "waitingDays": None}
+    if side is None:
+        at, todo = "godown", "start"            # the godown has not picked a delivery status yet
+    elif side == "shop":
+        at, todo = "shop_dispatch", "receive" if _delivered(o) else "deliver"
+    elif _delivered(o):
+        at, todo = "receiving", "receive"
+    else:
+        at, todo = ("godown", "prepare") if side == "stay" else ("godown_dispatch", "deliver")
+    since = (o["materialDeliveryDateTime"] if todo == "receive" else o["orderRcvdDate"])[:10]
+    days = ((today or today_ist()) - date.fromisoformat(since)).days if since else 0
+    return {"nowAt": at, "todo": todo, "waitingDays": max(0, days)}
+
+
 def ready_for_dispatch(o: dict, side: str | None) -> bool:
     """Godown Dispatch: not delivered yet. Shop Dispatch & Receiving: not fully closed (delivered with receiving still open stays, tagged)."""
     s = _side(o)
@@ -449,8 +484,10 @@ def shop_screen(request: Request, user=Depends(access.require_page("o2d_shop")))
     # (the status columns update as the order moves on; at 11 PM the closed ones drop off)
     def build():
         recent = [o for o in _shop_box_orders(user) if not is_closed(o) or closed_since_cleanup(o)]
+        recent = [{**o, **whereabouts(o)} for o in recent]
         _with_photos(recent)
-        return {"ok": True, "dropdowns": _dropdowns("shop"), "recentOrders": recent, "dateWindow": dashboard_window()}
+        return {"ok": True, "dropdowns": _dropdowns("shop"), "recentOrders": recent, "screens": work_screens(),
+                "dateWindow": dashboard_window()}
     return screen_response(request, user, build)
 
 
@@ -709,6 +746,8 @@ def search_orders(date_: date | None = Query(default=None, alias="date"),
     for r in rows:
         o = map_order(r)
         o["stage"] = stage_of(r, o)
+        if o["stage"] != "Cancelled":
+            o.update(whereabouts(o))
         found.append(o)
     _with_photos(found)
     return {"ok": True, "results": found}

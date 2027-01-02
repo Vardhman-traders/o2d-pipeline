@@ -3,7 +3,9 @@
 
 from datetime import date, timedelta
 
-from app import doc_numbers
+import pytest
+
+from app import doc_numbers, o2d_screens
 from tests.conftest import bill_no
 from tests.test_o2d_screens import add, client, ensure_date, login, seed  # noqa: F401  (fixtures)
 
@@ -56,6 +58,70 @@ def test_the_next_number_follows_the_series(client, db_conn, seed):
         cur.execute("INSERT INTO dim_submission_type (type_name) VALUES (%s)", (unnumbered,))
     db_conn.commit()
     assert _next(client, shop, unnumbered, today) == {"ok": True, "series": None, "last": None, "next": None}
+
+
+def _order(**more):
+    o = dict.fromkeys(
+        ("deliveryStatusRaw", "dispatchRoute", "materialDeliveryDateTime", "dateOfReceiving", "paymentStatus"), ""
+    )
+    return o | {"orderRcvdDate": "2027-01-03", "typeOfSubmission": "Challan", "amountEffect": ""} | more
+
+
+GOES = {
+    "godown": {"deliveryStatusRaw": "Delivered", "dispatchRoute": "godown"}
+}  # the status is only a word: no delivery yet
+GOES["shop"] = {"deliveryStatusRaw": "Shop", "dispatchRoute": "shop"}
+GOES["stay"] = {"deliveryStatusRaw": "Processing", "dispatchRoute": "none"}
+SENT = {"materialDeliveryDateTime": "2027-01-08T15:00"}
+DONE = SENT | {"dateOfReceiving": "2027-01-09", "paymentStatus": "Cash"}
+
+
+@pytest.mark.parametrize(
+    "order,at,todo,days",
+    [
+        (_order(), "godown", "start", 7),
+        (_order(**GOES["stay"]), "godown", "prepare", 7),
+        (_order(**GOES["godown"]), "godown_dispatch", "deliver", 7),
+        (_order(**GOES["godown"], **SENT), "receiving", "receive", 2),  # counted from the delivery
+        (_order(**GOES["shop"]), "shop_dispatch", "deliver", 7),
+        (_order(**GOES["shop"], **SENT), "shop_dispatch", "receive", 2),
+        (_order(**GOES["shop"], **(DONE | {"paymentStatus": ""})), "shop_dispatch", "receive", 2),
+        (_order(**GOES["godown"], **DONE), None, None, None),
+        (_order(**GOES["shop"], **DONE), None, None, None),
+        (_order(typeOfSubmission="Cancelled"), None, None, None),
+        (_order(orderRcvdDate="2027-01-12"), "godown", "start", 0),  # an order dated ahead never counts backwards
+    ],
+)
+def test_where_an_order_is(order, at, todo, days):
+    got = o2d_screens.whereabouts(order, date(2027, 1, 10))
+    assert got == {"nowAt": at, "todo": todo, "waitingDays": days}
+    # and that is the very screen whose own list holds it
+    lists = {
+        "godown": o2d_screens.awaiting_godown(order) or o2d_screens.under_processing(order),
+        "shop_dispatch": o2d_screens.ready_for_dispatch(order, "shop"),
+        "godown_dispatch": o2d_screens.ready_for_dispatch(order, "godown"),
+        "receiving": o2d_screens.awaiting_receiving_godown(order),
+    }
+    assert [screen for screen, holds in lists.items() if holds] == ([at] if at else [])
+
+
+def test_every_open_order_is_on_the_screen_the_card_names(client, db_conn, seed):
+    """The Shop says "Godown Dispatch": then it really is on the Godown Dispatch screen."""
+    boss = login(client, db_conn, "admin")
+    ensure_date(db_conn, date.today())
+    assert add(client, boss, date.today(), bill_no())["success"]
+    d = client.get("/o2d/shop", headers=boss).json()
+    assert [s["view"] for s in d["screens"]] == ["godown", "godown_dispatch", "receiving", "shop_dispatch"]
+    # (a sales return that stays with the godown is on no work list, so there is nothing to compare it with)
+    here = [o for o in d["recentOrders"] if o["nowAt"] and o["amountEffect"] != "subtract"]
+    there = {
+        "godown": [client.get("/o2d/godown", headers=boss).json()[k] for k in ("pending", "completed")],
+        "receiving": [client.get("/o2d/receiving", headers=boss).json()["pending"]],
+    }
+    for view in ("godown_dispatch", "shop_dispatch"):
+        there[view] = [client.get("/o2d/dispatch", params={"view_as": view}, headers=boss).json()["pending"]]
+    on = {view: {o["slNo"] for rows in found for o in rows} for view, found in there.items()}
+    assert here and [(o["slNo"], o["nowAt"]) for o in here if o["slNo"] not in on[o["nowAt"]]] == []
 
 
 def test_closed_numbers_are_passed_over(monkeypatch):

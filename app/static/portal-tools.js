@@ -26,6 +26,15 @@ async function openOrderAdd(onSaved) {
     onSaved({ kind: 'add', title: `Order ${v.dcNo} (Sl ${r.slNo}) was added`, lines: [`Order date: ${fmtDate(v.orderRcvdDate)}`] }) });
 }
 
+// The manager's editor for an order that is known only by its Sl no (a closed order found on the Shop screen).
+async function openOrderEditBySl(slNo, onSaved) {
+  try {
+    const [options, found] = await Promise.all([api('/admin/orders/filter-options'), api(`/admin/orders/search?sl_no=${slNo}&include_archived=true`)]);
+    if (!found.rows.length) throw new Error('This order is no longer there.');
+    openOrderEdit(found.rows[0], options, onSaved);
+  } catch (ex) { VTShell.toast(ex.message); }
+}
+
 function openOrderEdit(row, options, onSaved) {
   const photos = h('div', { id: 'editPhotos' });
   showOrderPhotos(row.sl_no, photos, true);   // the order's photos, each with a Delete photo button (if they may delete), plus Add photo

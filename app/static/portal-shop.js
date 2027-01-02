@@ -1,21 +1,25 @@
 'use strict';
-/* O2D Portal > Shop: the new order on top, the orders still running below it. The order form itself is portal-entry.js.
- * Data: /o2d/shop (the list), /o2d/order-form (what the form offers), /o2d/search (older orders), /o2d/doc-gaps (missing bill numbers). */
+/* O2D Portal > Shop: the new order on top, then the open orders, the one waiting longest first. The order form itself is portal-entry.js.
+ * Any order, closed ones too, is found with the search box; while a search is on, the new order folds to its bar to make room.
+ * Data: /o2d/shop (the list, with what each order waits for), /o2d/order-form (what the form offers), /o2d/search (every order),
+ * /o2d/doc-gaps (missing bill numbers). */
 
-const godownStatus = (o) => h('span', { class: 'pill ' + (!o.deliveryStatus ? 's-godown' : /^cancel/i.test(o.deliveryStatusRaw) ? 's-cancelled' : /deliver/i.test(o.deliveryStatusRaw) ? 's-closed' : 's-dispatch'),
-  text: o.deliveryStatus || 'Awaiting godown' });
-const SHOP_VIEWS = [['all', 'All', () => true], ['godown', 'With the godown', (o) => !o.deliveryStatus], ['moving', 'Being prepared or sent', (o) => o.deliveryStatus && !/^deliver/i.test(o.deliveryStatusRaw)],
-  ['delivered', 'Delivered', (o) => /^deliver/i.test(o.deliveryStatusRaw)]];
+// What is still to be done where the order is now (the server says which screen that is and what is missing).
+const TODO = { start: 'Not started by the godown', prepare: 'Being prepared', deliver: 'Delivery not entered yet', receive: 'Delivered; receiving or payment not entered' };
+const waitDays = (n) => (n === 0 ? 'Today' : n === 1 ? '1 day' : fmtInt(n) + ' days');
 
 async function renderShop(panel) {
   panel.replaceChildren(h('p', { class: 'note', text: 'Loading…' }));
   const mayEdit = hasFull('o2d_shop') || canManageOrders();
-  let lists, orders;
-  try { [lists, { recentOrders: orders }] = await Promise.all([api('/o2d/order-form'), api('/o2d/shop')]); }
+  let lists, orders, screens;
+  try { [lists, { recentOrders: orders, screens }] = await Promise.all([api('/o2d/order-form'), api('/o2d/shop')]); }
   catch (ex) { return panel.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
   if (!panel.isConnected) return;
   const st = { view: 'all', page: 1, size: 25, found: null, seq: 0, fresh: null };
-  const results = h('div', { class: 'order-results' });
+  const open = (view = 'all') => orders.filter((o) => o.nowAt && (view === 'all' || o.nowAt === view));
+  const cards = [{ view: 'all', name: 'All open', does: 'Every order not closed yet: the other four boxes added up.' }, ...screens];
+  const whereNow = (o) => (o.nowAt ? h('span', { class: 'pill at-' + o.nowAt, text: screens.find((x) => x.view === o.nowAt).name }) : stagePill(o.stage || 'Closed'));
+  const results = h('section', { class: 'order-results shop-list', 'aria-label': 'Orders' });
   const reload = async () => {
     try { orders = (await api('/o2d/shop')).recentOrders; } catch { return; }      // what is on the screen stays
     if (panel.isConnected && !st.found) draw();
@@ -41,47 +45,64 @@ async function renderShop(panel) {
   }
 
   // ---------------------------------------------------------------- the orders
-  const row = (o, older) => {
-    const mine = orders.find((x) => x.slNo === o.slNo);
-    return h('tr', { class: 'clickable-row' + (o.slNo === st.fresh ? ' fresh' : ''), tabindex: '0', title: 'Open the order', 'data-sl': o.slNo, onclick: () => details(o, mine) },
-      h('td', { text: fmtDate(o.orderRcvdDate) }), h('td', {}, h('strong', { text: o.dcNo || '–' }), o.photoCount ? h('span', { class: 'photo-n', title: 'Photos of this order', text: `${o.photoCount} photo${o.photoCount === 1 ? '' : 's'}` }) : null),
-      h('td', { text: o.typeOfSubmission }), h('td', { text: o.shippingLocation }), h('td', {}, older ? stagePill(o.stage) : godownStatus(o)), h('td', { text: o.deliveredByWhom }),
-      h('td', {}, mine && mayEdit ? h('button', { type: 'button', class: 'btn small', text: 'Edit', onclick: (e) => { e.stopPropagation(); edit(mine); }, onkeydown: (e) => e.stopPropagation() }) : null));
-  };
-  const table = (rows, older) => h('div', { class: 'table-wrap' }, h('table', { id: 'shopTable' }, h('thead', {}, h('tr', {}, ['Date', 'Bill no.', 'Type', 'Address', older ? 'Stage' : 'Godown status', 'Delivered by', ''].map((t) => h('th', { text: t })))),
+  // The server decides what may be changed; this only keeps a button away that would be refused.
+  const closed = (o) => (o.stage ? o.stage === 'Closed' : !o.nowAt);
+  const mayChange = (o) => (closed(o) ? canManageOrders() : mayEdit);
+  const afterEdit = (slNo, said) => { VTShell.toast(said); st.fresh = slNo; reload(); drawMissing(); if (st.found) search(); };
+  const edit = (o) => (closed(o) ? openOrderEditBySl(o.slNo, (n) => afterEdit(o.slNo, n.title + '.'))
+    : orderWindow(`Edit ${o.dcNo || 'order'} (Sl ${o.slNo})`, { kind: 'edit', id: 'se', lists, order: o, onSaved: () => afterEdit(o.slNo, `Order ${o.dcNo || o.slNo} is saved.`) }));
+  const two = (top, under) => [h('span', { class: 'top' }, top), under ? h('span', { class: 'under', text: under }) : null];
+  const waited = (o) => h('span', { class: 'wait' + (o.waitingDays > 3 ? ' long' : o.waitingDays > 1 ? ' some' : ''), text: waitDays(o.waitingDays) });
+  const row = (o, older) => h('tr', { class: 'clickable-row' + (o.slNo === st.fresh ? ' fresh' : ''), tabindex: '0', title: 'Open the order', 'data-sl': o.slNo, onclick: () => details(o) },
+    older ? null : h('td', { class: 'c-wait' }, two(waited(o), o.slNo === st.fresh ? 'just saved' : o.todo === 'receive' ? 'since delivery' : 'since the order')),
+    h('td', { class: 'c-bill' }, two(h('strong', { text: o.dcNo || '–' }), [o.typeOfSubmission, o.photoCount ? `${o.photoCount} photo${o.photoCount === 1 ? '' : 's'}` : ''].filter(Boolean).join(', '))),
+    h('td', { class: 'c-where' }, two(o.shippingLocation || 'No address', o.detailedRemarks)),
+    h('td', { class: 'c-now' }, two(whereNow(o), TODO[o.todo] || (o.deliveredByWhom ? 'Delivered by ' + o.deliveredByWhom : ''))),
+    h('td', { class: 'c-date' }, two(fmtDate(o.orderRcvdDate), o.orderVia)),
+    h('td', { class: 'c-act' }, mayChange(o) ? h('button', { type: 'button', class: 'btn small', text: 'Edit', 'aria-label': `Edit ${o.dcNo || 'Sl ' + o.slNo}`, onclick: (e) => { e.stopPropagation(); edit(o); }, onkeydown: (e) => e.stopPropagation() })
+      : mayEdit ? h('span', { class: 'under', title: 'Only someone who manages orders can change a closed order', text: 'Closed' }) : null));
+  const table = (rows, older) => h('div', { class: 'table-wrap' }, h('table', { id: 'shopTable' }, h('thead', {}, h('tr', {}, [older ? null : 'Waiting', 'Bill no.', 'Address and remarks', 'Where it is now', 'Order date'].filter(Boolean).map((t) => h('th', { text: t })), h('th', {}, h('span', { class: 'sr-only', text: 'Edit' })))),
     h('tbody', {}, rows.map((o) => row(o, older)))));
+  const tile = ({ view, name, does }) => {
+    const list = open(view), most = Math.max(0, ...list.map((o) => o.waitingDays));
+    return h('button', { type: 'button', class: 'shop-tile t-' + view, 'data-view': view, 'aria-pressed': String(view === st.view), onclick: () => { st.view = view; st.page = 1; draw(); results.querySelector(`[data-view="${view}"]`).focus(); } },
+      h('span', { class: 'tile-name', text: name }), h('span', { class: 'tile-n' }, h('b', { text: fmtInt(list.length) }), h('span', { text: !list.length ? 'nothing waiting' : most ? `longest ${waitDays(most)}` : 'all from today' })), h('span', { class: 'tile-does', text: does }));
+  };
   function draw() {
     const wasOn = results.contains(document.activeElement) ? document.activeElement.closest('tr')?.dataset.sl : null;
+    form?.form.parentElement?.classList.toggle('folded', !!st.found);
     if (st.found) {
-      results.replaceChildren(h('h2', { class: 'shop-h', id: 'shopCount', role: 'status', text: st.found.length ? `Found ${fmtInt(st.found.length)}${st.found.length >= 100 ? ' or more' : ''} order${st.found.length === 1 ? '' : 's'}` : 'No order found' }), st.found.length ? table(st.found, true) : '');
+      const n = st.found.length, what = [find.value.trim() && `“${find.value.trim()}”`, day.value && fmtDate(day.value)].filter(Boolean).join(', ');
+      results.replaceChildren(h('div', { class: 'list-head' }, h('h2', { class: 'shop-h', id: 'shopCount', role: 'status', text: n ? `Found ${fmtInt(n)}${n >= 100 ? ' or more' : ''} order${n === 1 ? '' : 's'} for ${what}` : `No order found for ${what}` }),
+        h('button', { type: 'button', class: 'btn', id: 'shopBack', text: 'Back to open orders', onclick: () => { clearSearch(); draw(); find.focus(); } })),
+      n ? table(st.found, true) : h('p', { class: 'list-none', text: 'Try part of the bill number or the address.' }));
     } else {
-      const shown = orders.filter(SHOP_VIEWS.find(([k]) => k === st.view)[2]), pages = Math.max(1, Math.ceil(shown.length / st.size));
+      // The one just saved comes first, so it is seen to have arrived; then the longest wait.
+      const shown = open(st.view).sort((a, b) => (b.slNo === st.fresh) - (a.slNo === st.fresh) || b.waitingDays - a.waitingDays || a.slNo - b.slNo), pages = Math.max(1, Math.ceil(shown.length / st.size));
       st.page = Math.min(st.page, pages);
       const from = (st.page - 1) * st.size, go = (n) => { st.page = n; draw(); results.scrollIntoView({ block: 'nearest' }); };
-      results.replaceChildren(h('div', { class: 'shop-head' }, h('h2', { class: 'shop-h', text: 'Orders still running' }),
-        h('div', { class: 'shop-views', role: 'group', 'aria-label': 'Show' }, SHOP_VIEWS.map(([k, label, fits]) => h('button', { type: 'button', 'data-view': k, 'aria-pressed': String(k === st.view), onclick: () => { st.view = k; st.page = 1; draw(); results.querySelector(`[data-view="${k}"]`).focus(); } },
-          label, h('b', { text: fmtInt(orders.filter(fits).length) }))))),
-      shown.length ? table(shown.slice(from, from + st.size)) : h('div', { class: 'card empty', text: orders.length ? 'No orders here.' : 'No orders are running. A new one shows here as soon as it is saved.' }),
-      pages > 1 ? h('div', { class: 'pager' }, h('span', { text: `Showing ${from + 1}–${Math.min(from + st.size, shown.length)} of ${fmtInt(shown.length)} orders` }), h('nav', { 'aria-label': 'Pages' },
-        h('button', { type: 'button', class: 'btn small', text: '‹ Previous', disabled: st.page === 1, onclick: () => go(st.page - 1) }), h('span', { text: `Page ${st.page} of ${pages}` }),
-        h('button', { type: 'button', class: 'btn small', text: 'Next ›', disabled: st.page === pages, onclick: () => go(st.page + 1) }))) : '');
+      results.replaceChildren(h('div', { class: 'list-head' }, h('h2', { class: 'shop-h', text: 'Needs attention' }), h('span', { class: 'note', text: 'Open orders only, the longest wait first' })),
+        h('div', { class: 'tiles', role: 'group', 'aria-label': 'Show' }, cards.map(tile)),
+        shown.length ? table(shown.slice(from, from + st.size)) : h('p', { class: 'list-none', text: open().length ? `Nothing is waiting at ${cards.find((x) => x.view === st.view).name}.` : 'No order is open. A new one shows here as soon as it is saved.' }),
+        pages > 1 ? h('div', { class: 'pager' }, h('span', { text: `Showing ${from + 1}–${Math.min(from + st.size, shown.length)} of ${fmtInt(shown.length)} orders` }), h('nav', { 'aria-label': 'Pages' },
+          h('button', { type: 'button', class: 'btn small', text: '‹ Previous', disabled: st.page === 1, onclick: () => go(st.page - 1) }), h('span', { text: `Page ${st.page} of ${pages}` }),
+          h('button', { type: 'button', class: 'btn small', text: 'Next ›', disabled: st.page === pages, onclick: () => go(st.page + 1) }))) : '');
     }
     if (wasOn) results.querySelector(`tr[data-sl="${wasOn}"]`)?.focus({ preventScroll: true });
   }
-  const edit = (o) => orderWindow(`Edit ${o.dcNo || 'order'} (Sl ${o.slNo})`, { kind: 'edit', id: 'se', lists, order: o, onSaved: () => { VTShell.toast(`Order ${o.dcNo || o.slNo} is saved.`); st.fresh = o.slNo; clearSearch(); reload(); drawMissing(); } });
-  function details(o, mine) {
+  function details(o) {
     const facts = [['Order date', fmtDate(o.orderRcvdDate)], ['Received through', o.orderVia], ['Type', o.typeOfSubmission], ['Address', o.shippingLocation], ['Remarks', o.detailedRemarks], ['Entered by', o.createdBy], ['Ready by', o.readyByWhom],
-      ['Colour making by', o.colourMakingBy], ['Delivery status', o.deliveryStatus || 'Awaiting godown'], ['Delivered by', [o.deliveredByWhom, o.deliveredByDetail].filter(Boolean).join(' - ')], ['Delivered at', o.materialDeliveryDateTime ? fmtDate(o.materialDeliveryDateTime.slice(0, 10)) + ', ' + o.materialDeliveryDateTime.slice(11, 16) : ''],
+      ['Colour making by', o.colourMakingBy], ['Where it is now', [o.nowAt ? screens.find((x) => x.view === o.nowAt).name : o.stage || 'Closed', TODO[o.todo]].filter(Boolean).join(': ')], ['Status picked by the godown', o.deliveryStatus || 'None yet'], ['Delivered by', [o.deliveredByWhom, o.deliveredByDetail].filter(Boolean).join(' - ')], ['Delivered at', o.materialDeliveryDateTime ? fmtDate(o.materialDeliveryDateTime.slice(0, 10)) + ', ' + o.materialDeliveryDateTime.slice(11, 16) : ''],
       ['Cartage', o.cartage === '' || o.cartage == null ? '' : fmtMoney(o.cartage)], ['Received on', o.dateOfReceiving ? fmtDate(o.dateOfReceiving) : ''], ['Payment', o.paymentStatus], ['Amount', o.amountReceived === '' || o.amountReceived == null ? '' : fmtMoney(o.amountReceived)]].filter(([, v]) => v);
     const photos = h('div'), close = h('button', { type: 'button', class: 'btn', text: 'Close', onclick: () => dlg.close() });
-    const change = mine && mayEdit ? h('button', { type: 'button', class: 'btn primary', text: 'Edit', onclick: () => { dlg.close(); edit(mine); } }) : null;
+    const change = mayChange(o) ? h('button', { type: 'button', class: 'btn primary', text: 'Edit', onclick: () => { dlg.close(); edit(o); } }) : null;
     const dlg = dialog(`${o.dcNo || 'Order'} (Sl ${o.slNo})`, [h('dl', { class: 'facts' }, facts.map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })])), photos], [close, change].filter(Boolean));
     (change || close).focus();
     if (o.photoCount) showOrderPhotos(o.slNo, photos, false);
   }
 
   // ---------------------------------------------------------------- finding an order, also an older or closed one
-  const find = h('input', { type: 'search', id: 'shopFind', placeholder: 'Find a bill number or address', 'aria-label': 'Find a bill number or address, closed orders too', autocomplete: 'off', value: S.find || '' });
+  const find = h('input', { type: 'search', id: 'shopFind', placeholder: 'Find any order: bill number or address', 'aria-label': 'Find any order by bill number or address, closed orders too', autocomplete: 'off', value: S.find || '' });
   const day = h('input', { type: 'date', id: 'shopDay', title: 'Orders of one day, closed ones too', 'aria-label': 'Orders of one day' });
   const clearSearch = () => { st.seq++; find.value = ''; day.value = ''; st.found = null; };
   let timer = null;
@@ -102,9 +123,12 @@ async function renderShop(panel) {
   // ---------------------------------------------------------------- missing bill numbers
   const missing = h('button', { type: 'button', class: 'btn', id: 'missingBtn', onclick: () => missingNumbers(lists, () => { reload(); drawMissing(); }) });
   async function drawMissing() {
-    try { const { total } = await api('/o2d/doc-gaps'); missing.replaceChildren('Missing numbers', h('b', { class: 'count-dot' + (total ? '' : ' none'), text: fmtInt(total) })); } catch { missing.replaceChildren('Missing numbers'); }
+    try { const { total } = await api('/o2d/doc-gaps'); missing.replaceChildren('Missing numbers', h('b', { class: 'count-dot' + (total ? '' : ' none'), text: total > 999 ? '999+' : fmtInt(total) })); } catch { missing.replaceChildren('Missing numbers'); }
   }
   missing.append('Missing numbers');
+  form?.form.querySelector('.entry-bar').append(h('button', { type: 'button', class: 'btn', id: 'so_back', onclick: () => VTShell.newOrder() }, 'Back to the new order', h('kbd', { text: 'F8' })));
+  form?.form.addEventListener('neworder', () => { if (st.found) { clearSearch(); draw(); } });
+  S.toolsSlot.classList.add('wide-find');
   S.toolsSlot.replaceChildren(find, day);
   S.actionsSlot.replaceChildren(missing);
   panel.replaceChildren(...(form ? [h('section', { class: 'entry-card', 'aria-label': 'New order' }, form.form)] : []), results);
