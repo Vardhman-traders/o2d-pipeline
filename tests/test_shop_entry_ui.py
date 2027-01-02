@@ -164,6 +164,28 @@ def test_a_closed_order_is_not_listed_but_found_and_changed(boss, base_url):
     expect(boss.locator("#shopFind")).to_have_value("")
 
 
+def test_the_form_folds_and_a_card_explains_itself(boss, base_url):
+    _new_order(boss, base_url)
+    boss.keyboard.press("F8")
+    expect(boss.locator("#so_via")).to_be_focused(timeout=12000)
+    boss.locator("#so_address").fill("half typed")
+    boss.click("#so_fold")
+    expect(boss.locator("#so_address")).to_be_hidden()
+    boss.keyboard.press("F8")
+    expect(boss.locator("#so_address")).to_have_value("half typed")  # folding loses nothing
+    boss.click("#so_fold")
+    boss.reload()
+    expect(boss.locator("#shopTable")).to_be_visible(timeout=12000)
+    expect(boss.locator("#so_address")).to_be_hidden()  # this browser remembers it
+    about = boss.locator("#does_godown")
+    expect(about).to_be_hidden()
+    boss.locator(".t-godown .tile-eye").hover()
+    expect(about).to_contain_text("Gets the goods ready")
+    boss.keyboard.press("Alt+1")
+    boss.keyboard.press("F8")
+    expect(boss.locator("#so_via")).to_be_focused(timeout=12000)  # F8 always means: I want the form
+
+
 def test_a_missing_number_is_entered_or_closed(boss, base_url, migrated_db_url):
     from tests.test_o2d_screens import ensure_date
 

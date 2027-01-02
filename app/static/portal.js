@@ -57,7 +57,7 @@ function shiftDate(iso, days) {
 
 // ------------------------------------------------------------------ state + API
 window.VT_PORTAL = true;      // ui/shell.js: this page draws the side menu itself
-const S = { token: sessionStorage.getItem('vt_token'), user: null, tab: 'dashboard', timer: null, tableView: {} };
+const S = { token: sessionStorage.getItem('vt_token'), user: null, tab: 'dashboard', timer: null, tableView: {}, ovOpen: {} };
 
 // A link may be an external https address or one of this app's own pages (a path such as /sales/).
 function safeHttps(url) {

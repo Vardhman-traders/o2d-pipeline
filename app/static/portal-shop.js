@@ -8,6 +8,9 @@
 const TODO = { start: 'Not started by the godown', prepare: 'Being prepared', deliver: 'Delivery not entered yet', receive: 'Delivered; receiving or payment not entered' };
 const waitDays = (n) => (n === 0 ? 'Today' : n === 1 ? '1 day' : fmtInt(n) + ' days');
 
+const ENTRY_SHUT = 'vt_entry_shut';      // this browser remembers that the new order was folded away
+const entryShut = () => { try { return localStorage.getItem(ENTRY_SHUT) === '1'; } catch { return false; } };
+
 async function renderShop(panel) {
   panel.replaceChildren(h('p', { class: 'note', text: 'Loading…' }));
   const mayEdit = hasFull('o2d_shop') || canManageOrders();
@@ -15,7 +18,7 @@ async function renderShop(panel) {
   try { [lists, { recentOrders: orders, screens }] = await Promise.all([api('/o2d/order-form'), api('/o2d/shop')]); }
   catch (ex) { return panel.replaceChildren(h('div', { class: 'msg error', text: ex.message })); }
   if (!panel.isConnected) return;
-  const st = { view: 'all', page: 1, size: 25, found: null, seq: 0, fresh: null };
+  const st = { view: 'all', page: 1, size: 25, found: null, seq: 0, fresh: null, shut: entryShut() };
   const open = (view = 'all') => orders.filter((o) => o.nowAt && (view === 'all' || o.nowAt === view));
   const cards = [{ view: 'all', name: 'All open', does: 'Every order not closed yet: the other four boxes added up.' }, ...screens];
   const whereNow = (o) => (o.nowAt ? h('span', { class: 'pill at-' + o.nowAt, text: screens.find((x) => x.view === o.nowAt).name }) : stagePill(o.stage || 'Closed'));
@@ -65,12 +68,25 @@ async function renderShop(panel) {
     h('tbody', {}, rows.map((o) => row(o, older)))));
   const tile = ({ view, name, does }) => {
     const list = open(view), most = Math.max(0, ...list.map((o) => o.waitingDays));
-    return h('button', { type: 'button', class: 'shop-tile t-' + view, 'data-view': view, 'aria-pressed': String(view === st.view), onclick: () => { st.view = view; st.page = 1; draw(); results.querySelector(`[data-view="${view}"]`).focus(); } },
-      h('span', { class: 'tile-name', text: name }), h('span', { class: 'tile-n' }, h('b', { text: fmtInt(list.length) }), h('span', { text: !list.length ? 'nothing waiting' : most ? `longest ${waitDays(most)}` : 'all from today' })), h('span', { class: 'tile-does', text: does }));
+    return h('div', { class: 'shop-tile t-' + view + (view === st.view ? ' on' : '') }, h('button', { type: 'button', class: 'tile-main', 'data-view': view, 'aria-pressed': String(view === st.view), onclick: () => { st.view = view; st.page = 1; draw(); results.querySelector(`[data-view="${view}"]`).focus(); } },
+      h('span', { class: 'tile-name', text: name }), h('span', { class: 'tile-n' }, h('b', { text: fmtInt(list.length) }), h('span', { text: !list.length ? 'nothing waiting' : most ? `longest ${waitDays(most)}` : 'all from today' }))),
+      h('button', { type: 'button', class: 'tile-eye', 'aria-label': 'What is ' + name + '?', 'aria-describedby': 'does_' + view }, VTShell.icon('eye', 18)), h('span', { class: 'tile-does', id: 'does_' + view, role: 'tooltip', text: does }));
   };
+  // The new order is folded to its bar by hand, or while a search is on. F8 always opens it, and what was typed stays.
+  function drawFold() {
+    if (!form) return;
+    const folded = st.shut || !!st.found;
+    form.form.parentElement?.classList.toggle('folded', folded);
+    form.form.querySelector('.entry-fold').setAttribute('aria-expanded', String(!folded));
+  }
+  function setShut(shut) {
+    st.shut = shut;
+    try { localStorage.setItem(ENTRY_SHUT, shut ? '1' : ''); } catch { /* not remembered */ }
+    drawFold();
+  }
   function draw() {
     const wasOn = results.contains(document.activeElement) ? document.activeElement.closest('tr')?.dataset.sl : null;
-    form?.form.parentElement?.classList.toggle('folded', !!st.found);
+    drawFold();
     if (st.found) {
       const n = st.found.length, what = [find.value.trim() && `“${find.value.trim()}”`, day.value && fmtDate(day.value)].filter(Boolean).join(', ');
       results.replaceChildren(h('div', { class: 'list-head' }, h('h2', { class: 'shop-h', id: 'shopCount', role: 'status', text: n ? `Found ${fmtInt(n)}${n >= 100 ? ' or more' : ''} order${n === 1 ? '' : 's'} for ${what}` : `No order found for ${what}` }),
@@ -126,14 +142,15 @@ async function renderShop(panel) {
     try { const { total } = await api('/o2d/doc-gaps'); missing.replaceChildren('Missing numbers', h('b', { class: 'count-dot' + (total ? '' : ' none'), text: total > 999 ? '999+' : fmtInt(total) })); } catch { missing.replaceChildren('Missing numbers'); }
   }
   missing.append('Missing numbers');
-  form?.form.querySelector('.entry-bar').append(h('button', { type: 'button', class: 'btn', id: 'so_back', onclick: () => VTShell.newOrder() }, 'Back to the new order', h('kbd', { text: 'F8' })));
-  form?.form.addEventListener('neworder', () => { if (st.found) { clearSearch(); draw(); } });
+  form?.form.querySelector('.entry-bar').append(h('button', { type: 'button', class: 'btn', id: 'so_back', onclick: () => VTShell.newOrder() }, 'Open', h('kbd', { text: 'F8' })));
+  form?.form.querySelector('.entry-fold').addEventListener('click', (e) => { if (e.currentTarget.getAttribute('aria-expanded') === 'true') setShut(true); else VTShell.newOrder(); });
+  form?.form.addEventListener('neworder', () => { if (st.found) { clearSearch(); draw(); } setShut(false); });
   S.toolsSlot.classList.add('wide-find');
   S.toolsSlot.replaceChildren(find, day);
   S.actionsSlot.replaceChildren(missing);
   panel.replaceChildren(...(form ? [h('section', { class: 'entry-card', 'aria-label': 'New order' }, form.form)] : []), results);
   draw(); drawMissing();
-  if (S.find) search(); else if (form && !document.querySelector('dialog[open]') && !matchMedia('(pointer: coarse)').matches) form.focus();      // on a touch screen that would open the keyboard over the page
+  if (S.find) search(); else if (form && !st.shut && !document.querySelector('dialog[open]') && !matchMedia('(pointer: coarse)').matches) form.focus();      // on a touch screen that would open the keyboard over the page
   S.find = '';
   S.timer = setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]')) reload(); }, 60000);
 }

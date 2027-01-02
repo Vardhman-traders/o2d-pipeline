@@ -12,7 +12,7 @@ window.VTShell = (() => {
     truck: ['M2 6h12v11H2zM14 10h4l4 4v3h-8z', [7, 18, 2], [18, 18, 2]], rupee: ['M6 4h12M6 9h12M9 4c6 0 6 9 0 9H6l8 8'], check: ['M4 12l5 5L20 6'],
     bag: ['M5 8h14l1 13H4zM9 8a3 3 0 016 0'], brush: ['M4 4h13v5H4zM17 6h3v6h-9v3M9 15h4v6H9z'], clock: [[12, 12, 9], 'M12 7v5l3 2'],
     box: ['M12 3l9 5v9l-9 5-9-5V8zM3 8l9 5 9-5M12 13v9'], gear: ['M4 7h9M17 7h3M4 17h3M11 17h9', [15, 7, 2], [9, 17, 2]],
-    lock: ['M6 11h12v9H6zM9 11V8a3 3 0 016 0v3'], down: ['M6 9l6 6 6-6'], search: [[11, 11, 7], 'M16 16l5 5'], menu: ['M4 6h16M4 12h16M4 18h16'], link: ['M14 4h6v6M20 4l-9 9M18 14v6H4V6h6'],
+    lock: ['M6 11h12v9H6zM9 11V8a3 3 0 016 0v3'], down: ['M6 9l6 6 6-6'], eye: ['M2 12c3-5 6.500-7 10-7s7 2 10 7c-3 5-6.500 7-10 7s-7-2-10-7z', [12, 12, 3]], search: [[11, 11, 7], 'M16 16l5 5'], menu: ['M4 6h16M4 12h16M4 18h16'], link: ['M14 4h6v6M20 4l-9 9M18 14v6H4V6h6'],
   };
   function el(tag, props, ...kids) {
     const node = document.createElement(tag);
@@ -135,6 +135,7 @@ window.VTShell = (() => {
     const form = document.querySelector('form[data-new-order]');
     if (form) form.dispatchEvent(new Event('neworder'));      // a screen that has folded its form away opens it again
     if (st.portal && visible(form) && !topDialog()) return firstEmpty(form).focus();      // already there: nothing typed is lost
+    try { localStorage.removeItem('vt_entry_shut'); } catch { /* nothing was remembered */ }      // portal-shop.js: the form opens, even if it was folded away
     return open('/#o2d/shop');
   }
   function openSlot(digit) {

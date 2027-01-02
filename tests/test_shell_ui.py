@@ -132,6 +132,14 @@ def test_the_overview_leads_to_the_orders_behind_it(boss, base_url):
     dc = _new_order(boss, base_url)
     boss.goto(base_url + "#dashboard/overview")
     expect(boss.locator(".journey li").first).to_contain_text("Orders placed", timeout=8000)
+    topics = boss.locator(".chapter-btn .topic").all_inner_texts()  # the headings; their charts open on a click
+    five = ["Orders", "Deliveries", "Waiting now", "Money", "Team and open points"]
+    assert topics[:3] == five[:3]
+    assert topics == [t for t in five if t in topics]  # one with nothing behind it is left out
+    expect(boss.locator(".chapter-body:visible")).to_have_count(0)
+    for key in ("orders", "deliveries", "waiting"):
+        boss.locator(f"[data-chapter={key}]").press("Enter")
+    expect(boss.locator(".chapter-body:visible")).to_have_count(3)
     for chart in ("#pace .line", "#channels .ring circle", "#areas .hbar", "#waiting .stack-row"):
         expect(boss.locator(chart).first).to_be_attached()
     boss.locator("#areas .hbar").first.press("Enter")  # a bar: the orders it stands for
@@ -148,7 +156,7 @@ def test_the_overview_leads_to_the_orders_behind_it(boss, base_url):
     boss.keyboard.press("Escape")
     boss.locator("#paceTable").press("Enter")
     expect(boss.locator("#pace table tbody tr")).to_have_count(30)
-    waiting = boss.locator("#ovWaiting h2").inner_text().split()[0]
+    waiting = boss.locator("[data-chapter=waiting] .finding").inner_text().split()[0]
     boss.click("#ovAllOpen")
     expect(boss.locator("#f_period")).to_have_value("any")
     expect(boss.locator("#orderKpis .k-open b")).to_have_text(waiting, timeout=8000)
@@ -351,6 +359,8 @@ def test_every_table_of_the_overview_stays_inside_its_frame(boss, base_url):
     _new_order(boss, base_url)
     boss.keyboard.press("Alt+2")
     expect(boss.locator(".journey li").first).to_contain_text("Orders placed", timeout=8000)
+    boss.click("#ovAll")
+    expect(boss.locator("#ovAll")).to_have_text("Close all")
     for button in boss.locator(".report figcaption .linklike").all():
         button.click()
     inside = boss.evaluate("""() => [...document.querySelectorAll('.report .table-wrap')].map((w) => {

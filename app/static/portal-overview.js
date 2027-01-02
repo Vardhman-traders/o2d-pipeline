@@ -124,8 +124,19 @@ function overviewReport(d, filters, options) {
   const period = { date_from: d.range.from, date_to: d.range.to }, was = wasOn(d.range);
   const open = (title, params) => openDrilldown(title, { ...filters, include_archived: true, ...params });
   const count = (n, title, params, cls) => h('button', { type: 'button', class: 'linklike ' + (cls || ''), text: n, onclick: () => open(title, params) });
-  // One part of the story: its number on the line that runs down the page, what was found, and how it follows from the part before.
-  const chapter = (id, title, link, ...kids) => h('section', { class: 'chapter', id }, h('h2', { text: title }), link ? h('p', { class: 'link-line', text: link }) : null, kids);
+  // One finding with its charts, and how it follows from the one before.
+  const part = (id, title, link, ...kids) => ({ title, node: h('div', { class: 'part', id }, h('h3', { class: 'part-title', text: title }), link ? h('p', { class: 'link-line', text: link }) : null, kids) });
+  // A heading that says the finding and opens its charts on a click. What is open stays open when the period or the figures change.
+  const chapter = (key, topic, ...found) => {
+    const parts = found.filter(Boolean);
+    if (!parts.length) return null;
+    const body = h('div', { class: 'chapter-body', id: 'ov_' + key }, parts.map((x) => x.node));
+    const btn = h('button', { type: 'button', class: 'chapter-btn', 'data-chapter': key, 'aria-controls': body.id }, h('span', { class: 'topic', text: topic }), h('span', { class: 'finding', text: parts[0].title }), VTShell.icon('down', 20));
+    const draw = () => { body.hidden = !S.ovOpen[key]; btn.setAttribute('aria-expanded', String(!body.hidden)); };
+    btn.addEventListener('click', () => { S.ovOpen[key] = !S.ovOpen[key]; hideTip(); draw(); drawAll(); });
+    draw();
+    return Object.assign(h('section', { class: 'chapter' }, h('h2', {}, btn), body), { redraw: draw, key });
+  };
   const go = d.words.links;
   const live = ['Awaiting godown', 'Awaiting dispatch', 'Awaiting receiving', 'Closed'];
   const fact = (value, label, chg, cls) => h('div', { class: 'fact' }, h('b', { class: cls || '', text: value }), h('span', { text: label }), chg);
@@ -151,7 +162,7 @@ function overviewReport(d, filters, options) {
   // ---- 2. are the deliveries keeping up, and where do the orders come from
   const each = d.flow.by === 'week' ? 'Week' : 'Day';
   const series = [{ key: 'placed', label: 'placed', cls: 'c-in', area: true }, { key: 'delivered', label: 'delivered', cls: 'c-out' }];
-  const pace = d.flow.points.length > 1 && (d.flow.placed || d.flow.delivered) ? chapter('ovPace', d.words.pace, d.range.days === 1 ? null : go.pace,
+  const pace = d.flow.points.length > 1 && (d.flow.placed || d.flow.delivered) ? part('ovPace', d.words.pace, d.range.days === 1 ? null : go.pace,
     figure('pace', `Orders by ${each.toLowerCase()}`, [['c-in', 'Placed'], ['c-out', 'Delivered']],
       () => timeChart(d.flow.points, series, { label: `Orders placed and delivered, by ${each.toLowerCase()}`, onPick: (r) => open('Orders placed ' + spanOf(r), { date_from: r.from, date_to: r.to }) }),
       [{ head: each, get: spanOf }, { head: 'Placed', num: 1, get: (r) => fmtInt(r.placed) }, { head: 'Delivered', num: 1, get: (r) => fmtInt(r.delivered) }], d.flow.points)) : null;
@@ -162,14 +173,14 @@ function overviewReport(d, filters, options) {
   const speedTip = (r) => [[fmtInt(r.orders), 'orders'], ...(r.median_hours == null ? [] : [[fmtHours(r.median_hours), 'usual time to deliver']])];
   const channelRows = withRest(d.channels).map((r) => ({ ...r, cls: 'k' + Math.max(0, (options.channel || []).indexOf(r.name)) % 5 }));      // a channel keeps its colour, whatever is filtered
   const areaRows = withRest(d.areas);
-  const source = hd.orders ? chapter('ovSource', d.words.source || 'Where the orders came from', go.source, h('div', { class: 'split' },
+  const source = hd.orders ? part('ovSource', d.words.source || 'Where the orders came from', go.source, h('div', { class: 'split' },
     figure('channels', 'How they were ordered', null, () => ring(channelRows, d.channels.total, (p) => open('Ordered by ' + p.name, { ...period, channel: [p.key], stage: live })), groupCols('Order via'), channelRows),
     figure('areas', 'Where they were sent', null, () => bars(areaRows, { tip: speedTip, onPick: (r) => open('Orders for ' + r.name, { ...period, shipping_location: [r.key], stage: live }) }), groupCols('Location'), areaRows))) : null;
 
   // ---- 3. how fast, and by whom
   const carriers = named(d.carriers.rows);
   const speedRows = d.speeds.map((x, i) => ({ ...x, name: x.label, value: x.orders, cls: 'age' + i }));
-  const speed = hd.median_hours == null ? null : chapter('ovSpeed', d.words.speed, go.speed, h('div', { class: 'facts across' },
+  const speed = hd.median_hours == null ? null : part('ovSpeed', d.words.speed, go.speed, h('div', { class: 'facts across' },
     fact(fmtHours(hd.median_hours), 'usual time from order to delivery', was(hd.median_hours, pv.median_hours, fmtHours, false)),
     fact(fmtPct(hd.within_24h), 'delivered within a day', was(hd.within_24h, pv.within_24h, fmtPct, true)),
     fact(fmtHours(hd.p90_hours), '9 in 10 are delivered within this', was(hd.p90_hours, pv.p90_hours, fmtHours, false)),
@@ -196,7 +207,7 @@ function overviewReport(d, filters, options) {
   const oldest = h('div', { class: 'fig-box oldest' }, h('h3', { text: 'Waiting the longest' }), h('ol', {}, w.oldest.map((o) => h('li', {}, h('button', { type: 'button', class: 'rowlink', onclick: () => openOrderDetail(o.sl_no) },
     h('b', { text: o.dc_inv_no || 'Sl ' + o.sl_no }), h('span', { class: 'grow', text: o.shipping_location || '' }), stagePill(o.stage), h('span', { class: 'end' + (o.days > 7 ? ' late' : ''), text: `${fmtInt(o.days)} day${o.days === 1 ? '' : 's'}` }))))));
   const seeAll = can('dashboard_orders') ? h('button', { type: 'button', class: 'linklike', id: 'ovAllOpen', text: 'See all of them in All orders', onclick: () => { S.ordersPreset = { period: 'any', filters }; VTShell.open('/#dashboard/orders'); } }) : null;
-  const waits = chapter('ovWaiting', d.words.waiting, go.waiting, w.orders ? h('div', { class: 'split' },
+  const waits = part('ovWaiting', d.words.waiting, go.waiting, w.orders ? h('div', { class: 'split' },
     h('div', {}, figure('waiting', 'Open orders by days waiting', w.ages.map((a, i) => ['age' + i, a.label]), stack,
       [{ head: 'Waiting', get: (x) => x.where }, ...w.ages.map((a, i) => ({ head: a.label, num: 1, get: (x) => fmtInt(x.ages[i]) })), { head: 'All', num: 1, get: (x) => fmtInt(x.orders) }], w.stages),
     h('p', { class: 'note' }, 'Every open order, whatever its date. ', seeAll)), oldest) : null);
@@ -210,7 +221,7 @@ function overviewReport(d, filters, options) {
     const say = [filtered ? 'Money and purchases cover the whole business, not only the orders you filtered.' : null,
       m.older_moved_out ? 'Older payment entries of these dates were moved to the archive file and are not in these charts. The balances do include them.' : null].filter(Boolean);
     const both = [{ key: 'came', label: 'came in', cls: 'c-out' }, { key: 'went', label: 'went out', cls: 'c-paid' }];
-    cash = chapter('ovMoney', d.words.money, go.money, h('div', { class: 'facts across' },
+    cash = part('ovMoney', d.words.money, go.money, h('div', { class: 'facts across' },
       fact(signed(m.now.cash), 'cash in hand now', null, m.now.cash < 0 ? 'below' : ''), fact(signed(m.now.bank), 'bank now, as on the Payments screen', null, m.now.bank < 0 ? 'below' : ''),
       buy && buy.entries ? buy.sites.map((x) => fact(fmtMoney(x.amount), `bought for the ${x.site.toLowerCase()}`, null)) : null),
     m.points.length > 1 && moved.length ? figure('cash', `Money by ${each.toLowerCase()}`, [['c-out', 'Came in'], ['c-paid', 'Went out']],
@@ -227,19 +238,23 @@ function overviewReport(d, filters, options) {
   const people = d.people || [], full = Math.max(...people.map((p) => p.on_time + p.late + p.open), 1);
   const KINDS = [['on_time', 'On time', 'age0'], ['late', 'Late', 'age2'], ['open', 'Still open', 'c-rest'], ['overdue', 'Overdue now', 'age3']];
   const parts = (p) => ({ ...p, open: p.open - p.overdue });
-  const team = people.length ? chapter('ovTeam', d.words.team, go.team, figure('team', 'Tasks by person', KINDS.map(([, text, cls]) => [cls, text]),
+  const team = people.length ? part('ovTeam', d.words.team, go.team, figure('team', 'Tasks by person', KINDS.map(([, text, cls]) => [cls, text]),
     () => h('div', { class: 'hbars' }, people.map((p) => tipOn(h('div', { class: 'hbar' }, h('span', { class: 'hbar-name', text: p.name }),
       h('span', { class: 'hbar-track parts' }, KINDS.map(([k, , cls]) => (parts(p)[k] ? h('i', { class: cls, style: `width:${(parts(p)[k] / full) * 100}%` }) : null))), h('b', { text: fmtInt(p.on_time + p.late + p.open) })),
     p.name, KINDS.map(([k, text]) => [fmtInt(parts(p)[k]), text.toLowerCase()])))),
     [{ head: 'Person', get: (p) => p.name }, ...KINDS.map(([k, text]) => ({ head: text, num: 1, get: (p) => fmtInt(parts(p)[k]) }))], people)) : null;
 
   // ---- 7. what to settle, so that the figures above are complete
-  const settle = d.to_settle.length ? chapter('ovSettle', 'To settle, so these figures are complete', go.settle, h('ul', { class: 'settle' }, d.to_settle.map((x) => {
+  const settle = d.to_settle.length ? part('ovSettle', 'To settle, so these figures are complete', go.settle, h('ul', { class: 'settle' }, d.to_settle.map((x) => {
     const words = [h('b', { class: 'due', text: fmtInt(x.count) }), h('span', {}, h('strong', { text: x.text }), h('span', { class: 'why', text: x.why }))];
     return h('li', {}, inMenu(x.url) ? VTShell.link(x.url, 'rowlink', {}, words, h('span', { class: 'end', text: 'Open' })) : h('div', { class: 'rowlink' }, words));
   }))) : null;
   const gaps = d.moved_out ? h('p', { class: 'note', text: `${fmtInt(d.moved_out)} finished orders of these dates were moved to the archive file and are not counted.` }) : null;
-  return h('article', { class: 'report' }, top, gaps, source, pace, speed, waits, cash, team, settle);
+  const chapters = [chapter('orders', 'Orders', source), chapter('deliveries', 'Deliveries', speed, pace), chapter('waiting', 'Waiting now', waits), chapter('money', 'Money', cash), chapter('team', 'Team and open points', team, settle)].filter(Boolean);
+  const all = h('button', { type: 'button', class: 'linklike', id: 'ovAll', onclick: () => { const on = !chapters.every((c) => S.ovOpen[c.key]); chapters.forEach((c) => { S.ovOpen[c.key] = on; c.redraw(); }); drawAll(); } });
+  function drawAll() { all.textContent = chapters.every((c) => S.ovOpen[c.key]) ? 'Close all' : 'Open all'; }
+  drawAll();
+  return h('article', { class: 'report' }, top, gaps, h('div', { class: 'chapters-head' }, h('p', { class: 'note', text: 'Click a heading to see its charts and tables.' }), all), chapters);
 }
 
 async function renderDashboard(panel) {

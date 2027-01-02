@@ -85,7 +85,7 @@ function orderForm({ kind, id, lists, order = null, preset = null, bar = false, 
   const acts = h('div', { class: 'entry-acts' }, clear, save);
   // bar: on the Shop screen the title and the date sit in a bar of their own, as the date is hardly ever changed.
   const form = h('form', { class: 'kf entry' + (bar ? ' with-bar' : ''), id, novalidate: true, autocomplete: 'off', 'data-new-order': kind === 'new' },
-    bar ? h('div', { class: 'entry-bar' }, h('h2', { text: 'New order' }), dateBox) : null,
+    bar ? h('div', { class: 'entry-bar' }, h('h2', {}, h('button', { type: 'button', class: 'entry-fold', id: id + '_fold', 'aria-expanded': 'true' }, 'New order', VTShell.icon('down', 18))), dateBox) : null,
     h('div', { class: 'entry-grid' }, bar ? null : dateBox, box('w3', 'Received through', via.input, via.node, true), box(bar ? 'w4' : 'w3', 'Type of submission', type.input, type.node, true), billBox,
       box('w3 grow', 'DC / invoice no.', no, null, true, numberNote), h('i', { class: 'entry-break', 'aria-hidden': 'true' }), box('w4 grow', 'Address', address.input, address.node), box('w4 grow', 'Remarks', remarks), box('w2', 'Advance ₹', advance), paidBox),
     advanceNote, h('div', { class: 'entry-foot' }, say, acts));
