@@ -1,2 +1,0 @@
-﻿Performa No,Created By,Client,Mobile,Address,GSTIN,Date,Subtotal,CGST %,SGST %,Grand Total,Items JSON
-EXAMPLE VT-0001,owner,Sharma Residence,9811000001,B-12 Pitampura,,20-09-2026,10000,9,9,11800,"[{""desc"":""Wallpaper"",""area"":""W-101"",""qty"":2,""mrp"":5000,""disc"":0,""discAmt"":0,""amt"":10000}]"
