@@ -12,7 +12,7 @@ window.VTShell = (() => {
     truck: ['M2 6h12v11H2zM14 10h4l4 4v3h-8z', [7, 18, 2], [18, 18, 2]], rupee: ['M6 4h12M6 9h12M9 4c6 0 6 9 0 9H6l8 8'], check: ['M4 12l5 5L20 6'],
     bag: ['M5 8h14l1 13H4zM9 8a3 3 0 016 0'], brush: ['M4 4h13v5H4zM17 6h3v6h-9v3M9 15h4v6H9z'], clock: [[12, 12, 9], 'M12 7v5l3 2'],
     box: ['M12 3l9 5v9l-9 5-9-5V8zM3 8l9 5 9-5M12 13v9'], gear: ['M4 7h9M17 7h3M4 17h3M11 17h9', [15, 7, 2], [9, 17, 2]],
-    search: [[11, 11, 7], 'M16 16l5 5'], menu: ['M4 6h16M4 12h16M4 18h16'], link: ['M14 4h6v6M20 4l-9 9M18 14v6H4V6h6'],
+    lock: ['M6 11h12v9H6zM9 11V8a3 3 0 016 0v3'], down: ['M6 9l6 6 6-6'], search: [[11, 11, 7], 'M16 16l5 5'], menu: ['M4 6h16M4 12h16M4 18h16'], link: ['M14 4h6v6M20 4l-9 9M18 14v6H4V6h6'],
   };
   function el(tag, props, ...kids) {
     const node = document.createElement(tag);
@@ -39,6 +39,9 @@ window.VTShell = (() => {
     }
     return svg;
   }
+  // Shown to the admin only, while the revamp goes on: this screen still has its old design (app/shell.py, REDESIGNED).
+  const LOCKED = 'Not redesigned yet. It opens and works as before.';
+  const lock = (size = 15) => el('span', { class: 'vs-lock', role: 'img', 'aria-label': 'Not redesigned yet', title: LOCKED }, icon('lock', size));
   const kbd = (text) => el('kbd', { class: 'vs-kbd', 'aria-hidden': 'true', text });
   const visible = (node) => !!(node && node.isConnected && node.getClientRects().length);
   const isTyping = (node) => !!node && (node.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName || ''));
@@ -181,8 +184,8 @@ window.VTShell = (() => {
     let group = '';
     for (const m of st.menu) {
       if (m.group !== group) { group = m.group; box.append(el('small', { text: group })); }
-      box.append(link(m.url, 'vs-item' + (m.key === current ? ' on' : ''), { id: m.key === 'home' ? 'homeBtn' : null, 'data-module': m.key,
-        'aria-current': m.key === current ? 'page' : null }, icon(m.icon), el('span', { text: m.title }), kbd('Alt ' + m.slot)));
+      box.append(link(m.url, 'vs-item' + (m.key === current ? ' on' : '') + (m.locked ? ' vs-old' : ''), { id: m.key === 'home' ? 'homeBtn' : null, 'data-module': m.key,
+        'aria-current': m.key === current ? 'page' : null }, icon(m.icon), el('span', { text: m.title }), m.locked ? lock() : null, kbd('Alt ' + m.slot)));
     }
     if (st.links.length) box.append(el('small', { text: 'Links' }), ...st.links.map((l) => link(l.url, 'vs-item', {}, icon('link'), el('span', { text: l.name }))));
     box.append(el('div', { class: 'vs-who' }, el('div', { class: 'vs-name', text: st.name }), el('div', { class: 'vs-role', text: st.role.replace(/_/g, ' ') }), foot));
@@ -194,6 +197,22 @@ window.VTShell = (() => {
     (dlg.querySelector('.on') || dlg.querySelector('a')).focus();
   }
 
+  // ---------------------------------------------------------------- the revamp so far (admin): every screen, done or still locked
+  const pieces = () => st.menu.flatMap((m) => m.screens.length ? m.screens : [m]);
+  const progress = () => { const all = pieces(); return { done: all.filter((x) => !x.locked).length, all: all.length }; };
+  function revamp() {
+    closeOurs();
+    const row = (x, sub) => link(x.url, 'vs-row vs-rev' + (x.locked ? ' vs-old' : ''), {}, x.locked ? lock(17) : el('span', { class: 'vs-done', role: 'img', 'aria-label': 'Redesigned' }, icon('check', 17)),
+      el('span', { text: sub ? x.title : 'The whole screen' }));
+    const n = progress();
+    const close = el('button', { type: 'button', class: 'vs-btn vs-primary', text: 'Close', onclick: () => dlg.close() });
+    const dlg = windowOf('vs-palette', 'Redesign so far', el('div', { class: 'vs-pad' }, el('h2', { class: 'vs-h', text: 'Redesign so far: ' + n.done + ' of ' + n.all + ' screens' }),
+      el('p', { class: 'vs-p', text: 'A locked screen still has its old design. It opens and works as before.' }),
+      el('div', { class: 'vs-revlist' }, st.menu.map((m) => el('section', {}, el('h3', { class: 'vs-h3', text: m.title }), m.screens.length ? m.screens.map((x) => row(x, true)) : row(m)))),
+      el('div', { class: 'vs-acts' }, close)));
+    close.focus();
+  }
+
   // ---------------------------------------------------------------- go anywhere
   // Every word typed must start a word of the choice, so "pay exp" finds Payments: Regular expenses.
   const split = (text) => text.toLowerCase().split(/[\s,:·.()/-]+/).filter(Boolean);
@@ -202,10 +221,11 @@ window.VTShell = (() => {
     const out = [];
     if (canOrder()) out.push({ title: 'New order', note: 'F8', run: newOrder });
     for (const m of st.menu) {
-      out.push({ title: m.title, note: m.key === 'home' ? 'Screen' : m.note, run: () => open(m.url) });
-      for (const x of m.screens) out.push({ title: m.title + ': ' + x.title, note: 'Screen', run: () => open(x.url) });
+      out.push({ title: m.title, note: m.key === 'home' ? 'Screen' : m.note, run: () => open(m.url), locked: m.locked });
+      for (const x of m.screens) out.push({ title: m.title + ': ' + x.title, note: 'Screen', run: () => open(x.url), locked: x.locked });
     }
     for (const l of st.links) out.push({ title: l.name, note: 'Link', run: () => open(l.url) });
+    if (st.role === 'admin') out.push({ title: 'Redesign so far', note: 'What is done and what is left', run: revamp });
     out.push({ title: 'All keys', note: 'F1', run: help }, { title: 'Mark attendance', note: 'Check in or out', run: () => open('/attendance/') });
     return out.concat((st.portal && st.portal.extra) || []);
   }
@@ -230,7 +250,7 @@ window.VTShell = (() => {
     const show = (items) => {
       shown = items; at = Math.min(at, Math.max(0, items.length - 1));
       list.replaceChildren(...items.map((x, i) => el('div', { class: 'vs-row', id: 'vsRow' + i, role: 'option', onclick: () => { at = i; run(); } },
-        el('span', { class: 'vs-t', text: x.title }), el('span', { class: 'vs-n', text: x.note }))));
+        el('span', { class: 'vs-t', text: x.title }), x.locked ? lock() : null, el('span', { class: 'vs-n', text: x.note }))));
       mark();
     };
     const fill = () => {
@@ -348,6 +368,6 @@ window.VTShell = (() => {
   const start = (portal) => { st.portal = portal; };
   document.addEventListener('DOMContentLoaded', () => { if (!window.VT_PORTAL) startOldPage(); });
 
-  return { start, load, side, drawer, palette, help, newOrder, open, toast, icon, moduleOf, canOrder, link,
+  return { revamp, progress, lock, start, load, side, drawer, palette, help, newOrder, open, toast, icon, moduleOf, canOrder, link,
     setLinks: (links) => { st.links = links; }, menu: () => st.menu, stop: () => { st.ready = false; st.menu = []; st.links = []; } };
 })();

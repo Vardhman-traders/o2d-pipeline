@@ -1068,6 +1068,19 @@ def _signed(keys: list[int]) -> dict[int, str]:
         "get_object", Params={"Bucket": attachments._bucket(), "Key": r["object_key"]}, ExpiresIn=attachments.LINK_SECONDS) for r in rows}
 
 
+def today_figures() -> dict:
+    """How many employees marked attendance today, and how many have not yet (nobody is expected on a weekly off)."""
+    today = mc.today_ist()
+    with db.cursor() as cur:
+        cur.execute("""SELECT (SELECT count(*) FROM fact_attendance WHERE work_date = %s) AS marked,
+                              (SELECT count(*) FROM dim_att_employee e WHERE e.is_active AND NOT EXISTS
+                                   (SELECT 1 FROM fact_attendance a
+                                    WHERE a.employee_key = e.employee_key AND a.work_date = %s)) AS missing""",
+                    (today, today))
+        r = cur.fetchone()
+    return {"marked": r["marked"], "missing": 0 if Rules().is_off(today) else r["missing"]}
+
+
 def get_today_attendance(user):
     rules, today = Rules(), mc.today_ist()
     with db.cursor() as cur:

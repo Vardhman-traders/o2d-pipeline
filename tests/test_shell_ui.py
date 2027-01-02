@@ -98,6 +98,31 @@ def test_menu_home_and_the_alt_keys(boss, base_url):
     expect(boss.locator("dialog")).to_have_count(0)
 
 
+def test_home_shuts_its_list_shows_figures_and_what_is_left_to_redesign(boss, base_url):
+    _new_order(boss, base_url)
+    boss.reload()
+    expect(boss.locator("#needsCount")).not_to_be_empty(timeout=8000)
+    boss.locator("#needsToggle").press("Enter")
+    expect(boss.locator("#needs")).to_be_hidden()
+    expect(boss.locator("#needsCount")).to_be_visible()  # shut, it still says how much waits
+    boss.reload()
+    expect(boss.locator("#needsToggle")).to_have_attribute("aria-expanded", "false", timeout=8000)  # remembered
+    boss.locator("#needsToggle").click()
+    expect(boss.locator(".need").first).to_be_visible(timeout=8000)
+
+    expect(boss.locator("#tileO2d .fig")).to_have_count(2, timeout=8000)
+    expect(boss.locator("#tileO2d")).to_contain_text("Open orders")
+    expect(boss.locator("#tile_payments .fig b").first).to_contain_text("₹")
+    expect(boss.locator("#tileO2d .tile-lock")).to_be_visible()
+    expect(boss.locator("#tileDashboard .tile-lock")).to_have_count(0)
+    expect(boss.locator(".vs-item.vs-old")).to_have_count(7)
+    boss.click("#revampBtn")
+    expect(boss.locator("dialog h2")).to_contain_text("Redesign so far: 3 of")
+    boss.locator("dialog a.vs-rev", has_text="Weekly off").click()  # a locked screen still opens
+    expect(boss).to_have_url(base_url + "#setup/schedule")
+    expect(boss.locator(".module-tabs .vs-lock")).to_have_count(8)
+
+
 def test_go_anywhere_opens_screens_and_orders(boss, base_url):
     dc = _new_order(boss, base_url, place="Lane " + uuid.uuid4().hex[:6])
     _go(boss, "weekly")
@@ -212,6 +237,7 @@ def test_the_godown_on_a_phone(browser, base_url, migrated_db_url):
     page = _sign_in(browser, base_url, name, errors, width=390, height=800)
     dc = _new_order(_sign_in(browser, base_url, "ui_admin", errors), base_url)
     assert page.evaluate("document.documentElement.scrollWidth") <= 390  # nothing runs off the side
+    expect(page.locator(".vs-lock, #revampBtn")).to_have_count(0)  # the locks are the admin's
     expect(page.locator("#newOrderBtn, #tileSetup, #tileDashboard")).to_have_count(0)
     page.click("#menuBtn")
     expect(page.locator(".vs-drawer")).to_contain_text("Phone Person")

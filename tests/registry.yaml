@@ -427,6 +427,9 @@ entries:
       - tests/test_shell.py::test_home_lists_people_asking_for_access_and_punches_like_their_screens
       - tests/test_shell.py::test_view_only_work_is_not_asked_of_a_person
       - tests/test_shell.py::test_one_broken_count_does_not_take_home_away
+      - tests/test_shell.py::test_the_boxes_say_what_the_screens_say
+      - tests/test_shell.py::test_the_boxes_follow_a_persons_rights
+      - tests/test_shell.py::test_only_the_admin_sees_which_screens_are_left
       - tests/test_shell.py::test_search_finds_an_order_by_number_and_by_address
       - tests/test_shell.py::test_an_exact_bill_number_comes_first
       - tests/test_shell.py::test_the_font_is_served_by_the_app_and_allowed_on_every_page
@@ -436,6 +439,7 @@ entries:
     speed: slow
     tests:
       - tests/test_shell_ui.py::test_menu_home_and_the_alt_keys
+      - tests/test_shell_ui.py::test_home_shuts_its_list_shows_figures_and_what_is_left_to_redesign
       - tests/test_shell_ui.py::test_go_anywhere_opens_screens_and_orders
       - tests/test_shell_ui.py::test_a_form_is_filled_and_saved_without_the_mouse
       - tests/test_shell_ui.py::test_arrows_move_in_the_order_list_and_enter_opens

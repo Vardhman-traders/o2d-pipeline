@@ -56,6 +56,17 @@ def headline(date_from: date, date_to: date) -> dict:
         return cur.fetchone()
 
 
+def orders_now() -> dict:
+    """The orders still open (neither closed nor cancelled, whatever their age) and those delivered today."""
+    with db.cursor() as cur:
+        cur.execute("""SELECT count(*) FILTER (WHERE stage NOT IN ('Closed', 'Cancelled')) AS open,
+                              count(*) FILTER (WHERE stage <> 'Cancelled'
+                                               AND (material_delivery_datetime AT TIME ZONE %s)::date
+                                                     = (now() AT TIME ZONE %s)::date) AS delivered_today
+                       FROM v_orders""", (IST, IST))
+        return cur.fetchone()
+
+
 def build(date_from: date, date_to: date, filters: dict | None = None) -> dict:
     span = (date_to - date_from).days + 1
     prev_to = date_from - timedelta(days=1)

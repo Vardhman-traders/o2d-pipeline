@@ -430,6 +430,32 @@ def _month_start(today: date) -> date:
     return today.replace(day=1)
 
 
+def task_figures(cur, today: date) -> dict:
+    """Delegation in numbers, everybody's tasks together (done30 and on_time30: the last 30 days)."""
+    d30 = today - timedelta(days=29)
+    cur.execute("""SELECT COUNT(*) FILTER (WHERE t.status = 'Pending') AS open_n,
+                          COUNT(*) FILTER (WHERE t.status = 'Pending' AND dd.full_date < %s) AS overdue,
+                          COUNT(*) FILTER (WHERE t.status = 'Pending' AND dd.full_date = %s) AS due_today,
+                          COUNT(*) FILTER (WHERE t.status = 'Completed By Staff') AS review,
+                          COUNT(*) FILTER (WHERE t.score IS NOT NULL AND cd.full_date >= %s) AS done30,
+                          COUNT(*) FILTER (WHERE t.score > 0 AND cd.full_date >= %s) AS on_time30
+                   FROM fact_task t JOIN dim_date dd ON dd.date_key = t.due_date_key
+                   LEFT JOIN dim_date cd ON cd.date_key = t.completed_date_key""", (today, today, d30, d30))
+    return cur.fetchone()
+
+
+def purchase_figures(cur, ms: date) -> list[dict]:
+    """Purchases since the 1st of the month (ms), one row per site."""
+    cur.execute("""SELECT s.site_name, s.site_slug, COUNT(*) AS n, COALESCE(SUM(e.invoice_amount), 0) AS amt,
+                          COUNT(*) FILTER (WHERE e.invoice_no IS NULL OR e.invoice_amount IS NULL) AS incomplete
+                   FROM fact_purchase_entry e JOIN dim_purchase_site s ON s.site_key = e.site_key
+                   LEFT JOIN dim_date md ON md.date_key = e.material_received_date_key
+                   WHERE md.full_date >= %s OR e.material_received_date_key IS NULL AND e.created_at >= %s
+                   GROUP BY s.site_name, s.site_slug ORDER BY 1""", (ms, ms))
+    return [{"site": r["site_name"], "slug": r["site_slug"], "entries": r["n"], "amount": float(r["amt"]),
+             "incomplete": r["incomplete"]} for r in cur.fetchall()]
+
+
 @router.get("/module-kpis")
 def module_kpis(viewer=Depends(access.require_page("dashboard_overview"))):
     """One block per module. Nothing here is computed from a role name or a typed-in company: it all follows the lists."""
@@ -465,27 +491,14 @@ def module_kpis(viewer=Depends(access.require_page("dashboard_overview"))):
                            "monthPaid": float(p["paid"]), "monthCashSales": float(p["cash_sales"]), "pendingCount": p["pending_n"],
                            "pendingAmount": float(p["pending_amt"]), "entriesToday": p["today_n"], "monthNetByCompany": by_company}
 
-        cur.execute("""SELECT COUNT(*) FILTER (WHERE t.status = 'Pending') AS open_n,
-                              COUNT(*) FILTER (WHERE t.status = 'Pending' AND dd.full_date < %s) AS overdue,
-                              COUNT(*) FILTER (WHERE t.status = 'Pending' AND dd.full_date = %s) AS due_today,
-                              COUNT(*) FILTER (WHERE t.status = 'Completed By Staff') AS review,
-                              COUNT(*) FILTER (WHERE t.score IS NOT NULL AND cd.full_date >= %s) AS done30,
-                              COUNT(*) FILTER (WHERE t.score > 0 AND cd.full_date >= %s) AS on_time30
-                       FROM fact_task t JOIN dim_date dd ON dd.date_key = t.due_date_key
-                       LEFT JOIN dim_date cd ON cd.date_key = t.completed_date_key""", (today, today, d30, d30))
-        t = cur.fetchone()
+        t = task_figures(cur, today)
         from .delegation import scoreboard_rows
         top = scoreboard_rows(cur)[:3]
         out["delegation"] = {"openTasks": t["open_n"], "overdue": t["overdue"], "dueToday": t["due_today"], "awaitingReview": t["review"],
                              "completed30": t["done30"], "onTimeRate30": round(100 * t["on_time30"] / t["done30"], 1) if t["done30"] else None,
                              "top": [{"name": r["name"], "score": r["totalScore"]} for r in top]}
 
-        cur.execute("""SELECT s.site_name, COUNT(*) AS n, COALESCE(SUM(e.invoice_amount), 0) AS amt,
-                              COUNT(*) FILTER (WHERE e.invoice_no IS NULL OR e.invoice_amount IS NULL) AS incomplete
-                       FROM fact_purchase_entry e JOIN dim_purchase_site s ON s.site_key = e.site_key
-                       LEFT JOIN dim_date md ON md.date_key = e.material_received_date_key
-                       WHERE md.full_date >= %s OR e.material_received_date_key IS NULL AND e.created_at >= %s GROUP BY s.site_name ORDER BY 1""", (ms, ms))
-        sites = [{"site": r["site_name"], "entries": r["n"], "amount": float(r["amt"]), "incomplete": r["incomplete"]} for r in cur.fetchall()]
+        sites = purchase_figures(cur, ms)
         cur.execute("""SELECT p.party_name AS vendor, SUM(e.invoice_amount) AS amt, COUNT(*) AS n FROM fact_purchase_entry e
                        JOIN dim_party p ON p.party_key = e.vendor_party_key JOIN dim_date md ON md.date_key = e.material_received_date_key
                        WHERE md.full_date >= %s AND e.invoice_amount IS NOT NULL GROUP BY p.party_name ORDER BY amt DESC LIMIT 5""", (d30,))

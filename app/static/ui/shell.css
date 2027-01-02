@@ -12,7 +12,7 @@
   --vs-font: 'Anek Latin', 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif; }
 
 /* ---------- side menu ---------- */
-.vs-side { box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; width: 244px; height: 100vh; height: 100dvh; padding: 16px 12px;
+.vs-side { box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; width: 262px; height: 100vh; height: 100dvh; padding: 16px 12px;
   overflow-y: auto; background: var(--vs-navy); color: #c3d0dd; font: 500 15.5px/1.3 var(--vs-font); text-align: left; }
 .vs-side .vs-brand { display: flex; align-items: center; gap: 10px; padding: 0 10px 12px; color: #fff; font-size: 18px; font-weight: 700; }
 .vs-side .vs-brand b { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: #fff; color: var(--vs-navy); font-size: 15px; }
@@ -21,6 +21,19 @@
   color: #c3d0dd; text-decoration: none; }
 .vs-side a.vs-item:hover { background: #1a3551; }
 .vs-side a.vs-item.on { background: #234466; color: #fff; font-weight: 600; }
+/* not redesigned yet: greyed, with a lock (admin only) */
+.vs-side a.vs-item.vs-old { color: #8b9cae; }
+.vs-side a.vs-item.vs-old.on { color: #d5dee7; }
+.vs-lock { display: inline-flex; flex: none; color: inherit; }
+dialog.vs-dialog .vs-row .vs-lock { margin: 2px auto 0 -8px; color: #7a8794; }
+dialog.vs-dialog .vs-row.on .vs-lock { color: #fff; }
+dialog.vs-dialog .vs-row.vs-rev .vs-lock { margin: 0; }
+dialog.vs-dialog .vs-revlist { max-height: 56vh; margin: 14px 0; overflow-y: auto; }
+dialog.vs-dialog .vs-h3 { margin: 12px 0 2px; color: var(--vs-ink); font: 700 16px/1.3 var(--vs-font); }
+dialog.vs-dialog a.vs-rev { justify-content: flex-start; gap: 10px; min-height: 36px; padding: 4px 8px; color: var(--vs-ink); text-decoration: none; }
+dialog.vs-dialog a.vs-rev.vs-old { color: var(--vs-mut); }
+dialog.vs-dialog a.vs-rev:hover { background: #e9f0fd; }
+dialog.vs-dialog .vs-done { display: inline-flex; color: #11603f; }
 .vs-side a.vs-item svg { flex: none; }
 .vs-side a.vs-item .vs-kbd { margin-left: auto; padding: 0; border: 0; background: none; color: #8fa3b7; font-weight: 500; }
 .vs-side a:focus-visible, .vs-side button:focus-visible { outline: 3px solid #f2b84b; outline-offset: 1px; }

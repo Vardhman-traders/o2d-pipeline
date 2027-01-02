@@ -376,6 +376,7 @@ const MODULES = {
 };
 const sectionsOf = (mod) => mod.sections.filter((sec) => !sec[3] || can(sec[3]));
 
+const lockedPart = (key, id) => VTShell.menu().some((m) => m.screens.some((x) => x.locked && x.url === `/#${key}/${id}`));
 function renderModule(body, key) {
   const mod = MODULES[key];
   const secs = sectionsOf(mod);
@@ -402,7 +403,7 @@ function renderModule(body, key) {
   });
   const drawBar = () => bar.replaceChildren(...secs.map(([id, label]) => h('button', {
     class: 'subtab', role: 'tab', 'aria-selected': String(S[mod.stateKey] === id), text: label + (id === 'access' && S.pendingRequests ? ` (${S.pendingRequests})` : '') + (id === 'lists' && S.pendingLists ? ` (${S.pendingLists})` : ''),
-    onclick: () => pick(id) })));
+    onclick: () => pick(id) }, lockedPart(key, id) ? VTShell.lock(14) : null)));
   S.redrawModuleBar = drawBar;
   document.documentElement.style.setProperty('--filters-h', '0px'); // only the orders list stacks filters under the tabs
   // Dashboard's tabs already say where you are, so its big title is dropped (kept for Setup).
@@ -464,11 +465,12 @@ VTShell.start({ open: openHere, extra: [{ title: 'Change password', note: 'Your 
   { title: 'Sign out', note: 'Your account', run: () => signOut() }] });
 
 // One card on Home. The colour is the module's own, and the same in every place it is named.
-function appTile(key, name, note, url, id, iconName) {
-  return h('a', { class: 'app-tile', id, href: url, 'data-module': key, onclick: (e) => {
+function appTile(key, name, note, url, id, iconName, locked) {
+  return h('a', { class: 'app-tile' + (locked ? ' locked' : ''), id, href: url, 'data-module': key, onclick: (e) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey) return;      // a new tab stays a new tab
     e.preventDefault(); VTShell.open(url);
-  } }, h('span', { class: 'tile-head' }, VTShell.icon(iconName, 22)), h('strong', { text: name }), h('span', { class: 'tile-note', text: note }));
+  } }, h('span', { class: 'tile-head' }, VTShell.icon(iconName, 22), locked ? h('span', { class: 'tile-lock' }, VTShell.lock(16), 'Old design') : null),
+    h('strong', { text: name }), h('span', { class: 'tile-figs' }), h('span', { class: 'tile-note' + (/ waiting$/.test(note) ? ' waiting' : ''), text: note }));
 }
 const TILE_IDS = { dashboard: 'tileDashboard', o2d: 'tileO2d', setup: 'tileSetup' };
 function setupNote(fallback) {
@@ -478,24 +480,48 @@ function setupNote(fallback) {
 }
 function renderHome(body, links) {
   const tiles = VTShell.menu().filter((m) => m.key !== 'home').map((m) =>
-    appTile(m.key, m.title, m.key === 'setup' ? setupNote(m.note) : m.note, m.url, TILE_IDS[m.key] || 'tile_' + m.key, m.icon))
+    appTile(m.key, m.title, m.key === 'setup' ? setupNote(m.note) : m.note, m.url, TILE_IDS[m.key] || 'tile_' + m.key, m.icon, m.locked))
     .concat(links.map((l) => appTile('link', l.name, 'Opens another page', safeHttps(l.url), null, 'link')));
   if (!tiles.length) return body.append(noAccessCard());
-  const needs = h('div', { id: 'needs' }, h('p', { class: 'note need-none', text: 'Looking…' }));
+  const shut = needsShut(), rev = VTShell.progress();
+  const count = h('span', { class: 'needs-count', id: 'needsCount' });
+  const needs = h('div', { id: 'needs', hidden: shut }, h('p', { class: 'note need-none', text: 'Looking…' }));
   body.append(h('header', { class: 'home-head' }, h('h1', { text: 'Hello, ' + S.user.display_name }),
     h('p', { class: 'note', text: new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' }) })),
-  h('section', { class: 'card needs-card' }, h('h2', { text: 'Needs you today' }), needs),
+  h('section', { class: 'card needs-card' }, h('h2', {}, h('button', { type: 'button', id: 'needsToggle', 'aria-expanded': String(!shut), 'aria-controls': 'needs', onclick: (e) => {
+    needs.hidden = !needs.hidden; e.currentTarget.setAttribute('aria-expanded', String(!needs.hidden));
+    try { localStorage.setItem(NEEDS_SHUT, needs.hidden ? '1' : ''); } catch { /* not remembered */ }
+  } }, h('span', { text: 'Needs you today' }), count, VTShell.icon('down', 22))), needs),
+  h('div', { class: 'apps-head' }, h('h2', { text: 'At a glance' }),
+    S.user.role === 'admin' && rev.done < rev.all ? h('button', { type: 'button', class: 'linklike', id: 'revampBtn', text: `Redesign so far: ${rev.done} of ${rev.all} screens`, onclick: VTShell.revamp }) : null),
   h('section', { class: 'apps', 'aria-label': 'Modules' }, ...tiles),
   S.user.role === 'admin' ? '' : h('p', { class: 'note' },
     'Need something that is not here? ', h('button', { class: 'linklike', id: 'requestMoreBtn', text: 'Request access', onclick: () => openAccessRequest() })));
-  drawNeeds(needs);
+  drawNeeds(needs, count);
+  drawFigures(body);
+}
+// Shut or open is remembered on this computer.
+const NEEDS_SHUT = 'vt_needs_shut';
+const needsShut = () => { try { return localStorage.getItem(NEEDS_SHUT) === '1'; } catch { return false; } };
+// The figures in the boxes: each module's own, as far as this person may see them (/app/figures). Without figures a box keeps its description.
+async function drawFigures(body) {
+  let mods;
+  try { mods = (await api('/app/figures')).modules; } catch { return; }
+  for (const tile of body.querySelectorAll('.app-tile')) {
+    const figs = mods[tile.dataset.module] || [];
+    if (!figs.length) continue;
+    tile.classList.add('has-figs');
+    tile.querySelector('.tile-figs').replaceChildren(...figs.map((f) => h('span', { class: 'fig' + (f.alert ? ' alert' : '') },
+      h('b', { text: f.kind === 'money' ? (f.value < 0 ? '−' : '') + fmtMoney(Math.abs(f.value)) : fmtInt(f.value) }), h('span', { text: f.label }))));
+  }
 }
 // What waits for this person: worked out by the server (/app/home) with the same rules as the screens themselves.
-async function drawNeeds(box) {
+async function drawNeeds(box, count) {
   const none = (text) => box.replaceChildren(h('p', { class: 'note need-none', text }));
   let list;
   try { list = (await api('/app/home')).needs; } catch { return none('This list could not be loaded just now.'); }
   if (!list.length) return none('Nothing is waiting for you.');
+  count.textContent = fmtInt(list.reduce((sum, n) => sum + n.count, 0));
   box.replaceChildren(...list.map((n) => VTShell.link(n.url, 'need', {}, h('strong', { text: fmtInt(n.count) }), h('span', { text: n.text }), h('span', { class: 'need-open', text: 'Open' }))));
 }
 

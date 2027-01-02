@@ -8,11 +8,26 @@ Adding a module = one entry in MENU (and its pages and entry in access.py).
 
 import logging
 from collections.abc import Callable, Iterator
+from datetime import timedelta
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
 
-from . import access, attendance, checklist, db, module_admin, o2d_screens
+from . import (
+    access,
+    attendance,
+    auth,
+    checklist,
+    dashboard,
+    db,
+    decor,
+    delegation,
+    module_admin,
+    o2d_screens,
+    payments,
+    purchase,
+)
+from . import modcommon as mc
 
 router = APIRouter(prefix="/app", tags=["common structure"])
 log = logging.getLogger(__name__)
@@ -151,6 +166,10 @@ MENU: list[dict] = [
         ],
     },
 ]
+# The revamp, screen by screen: the addresses already redesigned. Everything else shows the admin a lock in the menu,
+# on Home and in Ctrl+K (staff never see it, and a locked screen opens and works as always).
+# Add an address when its screen is done.
+REDESIGNED = {"/", "/#dashboard/overview", "/#dashboard/orders"}
 _MODULES = {m["key"]: m for m in access.MODULES}
 
 
@@ -164,7 +183,11 @@ def menu_for(user) -> list[dict]:
     out = []
     for m in MENU:
         src = _MODULES.get(m.get("module", ""), m)
-        screens = [{"title": t, "url": u} for t, u, pages in m["screens"] if may(pages)]
+        screens = [
+            {"title": t, "url": u, "locked": admin and u not in REDESIGNED}
+            for t, u, pages in m["screens"]
+            if may(pages)
+        ]
         allowed = m["key"] == "home" or (may(src["pages"]) if "module" in m else bool(screens))
         if allowed:
             out.append(
@@ -177,6 +200,7 @@ def menu_for(user) -> list[dict]:
                     "note": m["note"],
                     "url": src["url"],
                     "screens": screens,
+                    "locked": any(s["locked"] for s in screens) if screens else admin and src["url"] not in REDESIGNED,
                 }
             )
     return out
@@ -267,6 +291,106 @@ def needs_for(user) -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------ Home: a few figures in each module's box
+# Each comes from the module's own function with the person's own rights, so a box says what the screen behind it says.
+def _fig(label: str, value, kind: str = "number", alert: bool = False) -> dict:
+    return {"label": label, "value": float(value) if kind == "money" else value, "kind": kind, "alert": alert}
+
+
+def _fig_dashboard(user, held) -> list[dict]:
+    if "dashboard_overview" not in held:
+        return []
+    today = mc.today_ist()
+    return [
+        _fig("Orders today", dashboard.headline(today, today)["orders"]),
+        _fig("Orders, 30 days", dashboard.headline(today - timedelta(days=29), today)["orders"]),
+    ]
+
+
+def _fig_o2d(user, held) -> list[dict]:
+    if not held & set(access.ORDER_PAGES):
+        return []
+    n = dashboard.orders_now()
+    return [_fig("Open orders", n["open"]), _fig("Delivered today", n["delivered_today"])]
+
+
+def _fig_purchase(user, held) -> list[dict]:
+    site = purchase._dashboard(user)  # "admin" = every site
+    with db.cursor() as cur:
+        rows = module_admin.purchase_figures(cur, mc.today_ist().replace(day=1))
+    rows = [r for r in rows if site in ("admin", r["slug"])]
+    return [
+        _fig("Month's entries", sum(r["entries"] for r in rows)),
+        _fig("Month's value", sum(r["amount"] for r in rows), "money"),
+    ]
+
+
+def _fig_payments(user, held) -> list[dict]:
+    if not held & {"pay_account", "pay_cashier"}:
+        return []
+    d = payments.dashboard(company="", date_from="", date_to="", user=user)
+    when = ", today" if d["scopeLabel"] == "Today's Summary" else ""
+    return [_fig("Cash in hand" + when, d["cashInHand"], "money"), _fig("Bank" + when, d["bankBalance"], "money")]
+
+
+def _fig_delegation(user, held) -> list[dict]:
+    if "deleg_manage" in held:
+        with db.cursor() as cur:
+            t = module_admin.task_figures(cur, mc.today_ist())
+        return [_fig("Open tasks", t["open_n"]), _fig("Overdue", t["overdue"], alert=t["overdue"] > 0)]
+    if "deleg_mine" in held:
+        mine = "SELECT count(*) AS n FROM fact_task WHERE status = 'Pending' AND staff_user_key = %s"
+        return [
+            _fig("Your open tasks", _count(mine, (user["user_key"],))),
+            _fig("Your score", delegation.my_score(user)["totalScore"]),
+        ]
+    return []
+
+
+def _fig_decor(user, held) -> list[dict]:
+    sites = decor.get_clients(user, decor._who(user), {})["active"]
+    return [_fig("Active sites", len(sites)), _fig("Balance due", sum(s["balance"] for s in sites), "money")]
+
+
+def _fig_attendance(user, held) -> list[dict]:
+    n = attendance.today_figures()
+    return [_fig("Marked today", n["marked"]), _fig("Not marked yet", n["missing"])]
+
+
+def _fig_setup(user, held) -> list[dict]:
+    members = "SELECT count(*) AS n FROM dim_user WHERE deleted_at IS NULL AND password_hash <> %s"
+    asking, new = access.pending_count(user)["pending"], module_admin.masters_pending(user)["total"]
+    return [
+        _fig("Active members", _count(members, (auth.DISABLED_HASH,))),
+        _fig("Waiting for you", asking + new, alert=asking + new > 0),
+    ]
+
+
+FIGURES: dict[str, Callable] = {
+    "dashboard": _fig_dashboard,
+    "o2d": _fig_o2d,
+    "purchase": _fig_purchase,
+    "payments": _fig_payments,
+    "delegation": _fig_delegation,
+    "decor": _fig_decor,
+    "attendance_owner": _fig_attendance,
+    "setup": _fig_setup,
+}
+
+
+def figures_for(user) -> dict[str, list[dict]]:
+    """module key -> its figures, only for the modules in this person's menu."""
+    held, out = access.effective_pages(user), {}
+    for m in menu_for(user):
+        source = FIGURES.get(m["key"])
+        try:
+            out[m["key"]] = source(user, held) if source else []
+        except Exception:  # one broken figure must not take the others away; it is logged
+            log.exception("Home: no figures for %s", m["key"])
+            out[m["key"]] = []
+    return out
+
+
 # ------------------------------------------------------------------ Ctrl+K: records (the screens come with the menu)
 def search_for(user, text: str) -> list[dict]:
     """Orders matching what was typed, each with the address that opens it for this person."""
@@ -294,6 +418,11 @@ def menu(user=Depends(ANY)):
 @router.get("/home")
 def home(user=Depends(ANY)):
     return {"needs": needs_for(user)}
+
+
+@router.get("/figures")
+def figures(user=Depends(ANY)):
+    return {"modules": figures_for(user)}
 
 
 @router.get("/search")

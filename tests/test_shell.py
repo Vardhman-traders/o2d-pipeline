@@ -66,7 +66,7 @@ def test_the_menu_shows_only_what_the_person_may_open(client, db_conn, seed):
 
 
 def test_the_common_addresses_need_a_sign_in(client, db_conn, seed):
-    for path in ("/app/menu", "/app/home", "/app/search?q=abc"):
+    for path in ("/app/menu", "/app/home", "/app/figures", "/app/search?q=abc"):
         assert client.get(path).status_code in (401, 403)
         assert client.get(path, headers=login(client, db_conn, "shop", must_change=True)).status_code == 403
     assert client.get("/app/menu", headers=login(client, db_conn, "shop")).headers["cache-control"] == "no-store"
@@ -180,6 +180,70 @@ def test_one_broken_count_does_not_take_home_away(client, db_conn, seed, monkeyp
 
     monkeypatch.setattr(shell, "NEEDS", (broken, *shell.NEEDS))
     assert _needs(client, admin)["/sales/#godown"] >= 1
+
+
+# ------------------------------------------------------------------ the figures in the boxes
+def _figs(client, h) -> dict:
+    r = client.get("/app/figures", headers=h)
+    assert r.status_code == 200, r.text
+    return {key: {f["label"]: f["value"] for f in figs} for key, figs in r.json()["modules"].items()}
+
+
+def test_the_boxes_say_what_the_screens_say(client, db_conn, days, seed):
+    admin = login(client, db_conn, "admin")
+    today = o2d_screens.today_ist()
+    ensure_date(db_conn, today)
+    before = _figs(client, admin)
+    assert set(before) == {m["key"] for m in shell.MENU}
+    assert all(len(figs) == 2 for key, figs in before.items() if key != "home")
+    dcs = [bill_no() for _ in range(3)]
+    for dc in dcs:
+        assert add(client, admin, today, dc)["success"]
+    with db_conn.cursor() as cur:
+        cur.execute("UPDATE fact_orders SET is_cancelled = true WHERE dc_inv_no = %s", (dcs[2],))
+        cur.execute("UPDATE fact_orders SET material_delivery_datetime = now() WHERE dc_inv_no = %s", (dcs[1],))
+    db_conn.commit()
+    now = _figs(client, admin)
+    assert (
+        now["dashboard"]["Orders today"] - before["dashboard"]["Orders today"] == 2
+    )  # the cancelled one is not counted
+    assert now["o2d"]["Open orders"] - before["o2d"]["Open orders"] == 2
+    assert now["o2d"]["Delivered today"] - before["o2d"]["Delivered today"] == 1
+
+    money = client.get("/payments/dashboard", headers=admin).json()
+    assert now["payments"] == {"Cash in hand": money["cashInHand"], "Bank": money["bankBalance"]}
+    kpi = client.get("/admin/module-kpis", headers=admin).json()
+    assert now["delegation"] == {"Open tasks": kpi["delegation"]["openTasks"], "Overdue": kpi["delegation"]["overdue"]}
+    assert now["purchase"] == {
+        "Month's entries": kpi["purchase"]["monthEntries"],
+        "Month's value": kpi["purchase"]["monthAmount"],
+    }
+    att = attendance.get_today_attendance(None)
+    assert now["attendance_owner"] == {"Marked today": len(att["marked"]), "Not marked yet": len(att["absent"])}
+    members = [u for u in client.get("/admin/users", headers=admin).json() if not u["disabled"]]
+    assert now["setup"]["Active members"] == len(members)
+
+
+def test_the_boxes_follow_a_persons_rights(client, db_conn, seed):
+    assert set(_figs(client, login(client, db_conn, "shop"))) <= {"home", "o2d", "delegation"}
+    h = login(client, db_conn, "cartage")
+    _give(db_conn, h, client, "pay_expense", "dashboard_orders")
+    figs = _figs(client, h)
+    assert figs["payments"] == {} and figs["dashboard"] == {}  # expenses only: no cash, no bank; no overview: no totals
+    cashier = _figs(client, login(client, db_conn, "cashier"))
+    assert "Cash in hand" not in cashier.get("payments", {})  # a cashier sees today's money only, and the box says so
+
+
+# ------------------------------------------------------------------ what is left to redesign
+def test_only_the_admin_sees_which_screens_are_left(client, db_conn, seed):
+    menu = _menu(client, login(client, db_conn, "admin"))
+    urls = {u for m in menu.values() for u in [m["url"], *(s["url"] for s in m["screens"])]}
+    assert shell.REDESIGNED <= urls  # a wrongly typed address would stay locked for ever
+    assert not menu["home"]["locked"] and not menu["dashboard"]["locked"]
+    assert menu["purchase"]["locked"] and menu["setup"]["locked"]
+    for role in ("shop", "godown"):
+        staff = _menu(client, login(client, db_conn, role))
+        assert not any(m["locked"] or any(s["locked"] for s in m["screens"]) for m in staff.values())
 
 
 # ------------------------------------------------------------------ Ctrl+K
