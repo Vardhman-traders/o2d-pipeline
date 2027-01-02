@@ -1,5 +1,5 @@
 """DB-backed settings the admin portal manages at runtime: which order fields each
-role may write, and which roles may view orders. Editable without a redeploy.
+role may write, and the module settings. Editable without a redeploy.
 
 A short in-process cache keeps this off the hot path (checked on every order
 read/write) - it's per-process, so on a multi-instance deploy a change can take up
@@ -151,6 +151,16 @@ ALL_ORDER_FIELDS = frozenset({
     "date_of_receiving", "payment_status_key", "amount_received",
 })
 
+# the same fields in the words the screens use (Setup > Rules)
+ORDER_FIELD_LABELS = {
+    "order_received_date": "Order date", "order_via_key": "Received through", "submission_type_key": "Type of submission",
+    "dc_inv_no": "DC / invoice no.", "shipping_location": "Address", "detailed_remarks": "Remarks", "ready_by_person_key": "Ready by",
+    "colour_making_person_key": "Colour making by", "delivery_status_key": "Delivery status",
+    "material_delivery_datetime": "Delivery date and time", "delivered_by_person_key": "Delivered by",
+    "delivered_by_detail": "Delivered by: details", "cartage": "Cartage", "date_of_receiving": "Receiving date",
+    "payment_status_key": "Payment status", "amount_received": "Amount received",
+}
+
 _perm_cache: "dict | None" = None
 _perm_cache_at = 0.0
 
@@ -215,37 +225,3 @@ def set_field_permission(role: str, field_name: str, editable: bool):
             "ON CONFLICT (role, field_name) DO UPDATE SET editable = EXCLUDED.editable",
             (role, field_name, editable))
     _perm_cache = None  # invalidate; next read repopulates
-
-
-# ---- view access for roles with no built-in operational workflow (cashier, accounts,
-# cartage, ...): a pure admin-controlled on/off switch, defaulting to no access.
-_view_cache: "dict | None" = None
-_view_cache_at = 0.0
-
-
-def can_view_all_orders(role: str) -> bool:
-    global _view_cache, _view_cache_at
-    now = time.time()
-    if _view_cache is None or now - _view_cache_at > TTL:
-        with db.cursor() as cur:
-            cur.execute("SELECT role, can_view FROM role_view_access")
-            _view_cache = {r["role"]: r["can_view"] for r in cur.fetchall()}
-        _view_cache_at = now
-    return bool(_view_cache.get(role, False))
-
-
-def all_view_access() -> list:
-    """Every (role, can_view) row, for the admin Permissions screen."""
-    with db.cursor() as cur:
-        cur.execute("SELECT role, can_view FROM role_view_access ORDER BY role")
-        return cur.fetchall()
-
-
-def set_view_access(role: str, can_view: bool):
-    global _view_cache
-    with db.cursor() as cur:
-        cur.execute(
-            "INSERT INTO role_view_access (role, can_view) VALUES (%s, %s) "
-            "ON CONFLICT (role) DO UPDATE SET can_view = EXCLUDED.can_view",
-            (role, can_view))
-    _view_cache = None

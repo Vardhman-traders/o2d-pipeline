@@ -41,6 +41,20 @@ def _need_edit(user, *pages: str):
     if any(p in acc for p in pages):
         raise HTTPException(403, "You have view-only access to this page, so you cannot save changes here.")
     raise HTTPException(403, access.NO_ACCESS_MESSAGE)
+
+
+def _dispatch_screen(user, view_as: str | None) -> str:
+    """The dispatch screen being worked on. Saving needs that very screen, not just one of the two."""
+    pages = {"shop_dispatch": "o2d_shop_dispatch", "godown_dispatch": "o2d_godown_dispatch"}
+    if view_as in pages:
+        _need_edit(user, pages[view_as])
+        return view_as
+    _need_edit(user, *pages.values())
+    acc = access.effective_access(user)
+    mine = [s for s, page in pages.items() if acc.get(page) == "edit"]
+    return mine[0] if len(mine) == 1 else user["role"]
+
+
 ADMIN_ONLY = auth.require_roles("admin")
 
 
@@ -662,7 +676,13 @@ def _created_by_names() -> list[str]:
 
 # ------------------------------------------------------------------ reminders (admin -> the people who handle a stage)
 STAGE_ROLES = {"Awaiting godown": ("godown",), "Awaiting dispatch": ("shop_dispatch", "godown_dispatch"),
-               "Awaiting receiving": ("receiving",)}
+               "Awaiting receiving": ("receiving",)}      # the O2D screens that work on a stage
+
+
+def _reminder_screens(user) -> set[str]:
+    """The screens whose reminders this person gets: the ones they can really work on, whatever their role is called."""
+    held = access.effective_access(user)
+    return {s["view"] for s in access.O2D_SCREENS if held.get(s["page"]) == "edit"}
 
 
 class ReminderIn(BaseModel):
@@ -673,6 +693,7 @@ class ReminderIn(BaseModel):
 @router.post("/admin/reminders")
 def send_reminder(body: ReminderIn, user=Depends(access.require_page("o2d_overview"))):
     """Remind the people responsible for this order's current stage. Closed and cancelled orders have nobody to remind."""
+    access.require_edit(user, "o2d_overview")
     with db.cursor() as cur:
         cur.execute("SELECT order_key, stage, dc_inv_no FROM v_orders WHERE sl_no = %s", (body.sl_no,))
         o = cur.fetchone()
@@ -691,8 +712,8 @@ def send_reminder(body: ReminderIn, user=Depends(access.require_page("o2d_overvi
 def my_reminders(role: str | None = Query(default=None), user=Depends(ANY_VIEWER)):
     """Open reminders for this user's screen. Admin may pass ?role= to preview a screen. A reminder disappears
     by itself once the order has moved on from the stage it was sent for."""
-    r = role if (user["role"] == "admin" and role) else user["role"]
-    stages = [st for st, rs in STAGE_ROLES.items() if r in rs]
+    mine = ({role} if role else set()) if user["role"] == "admin" else _reminder_screens(user)
+    stages = [st for st, rs in STAGE_ROLES.items() if mine & set(rs)]
     if not stages:
         return {"ok": True, "reminders": []}
     with db.cursor() as cur:
@@ -715,7 +736,7 @@ def ack_reminder(reminder_key: int, user=Depends(ANY_VIEWER)):
         m = cur.fetchone()
         if not m:
             raise HTTPException(404, "Reminder not found")
-        if user["role"] != "admin" and user["role"] not in STAGE_ROLES.get(m["stage"], ()):
+        if user["role"] != "admin" and not _reminder_screens(user) & set(STAGE_ROLES.get(m["stage"], ())):
             raise HTTPException(403, "This reminder is for another screen.")
         cur.execute("UPDATE order_reminder SET acked_at = now(), acked_by_name = %s "
                     "WHERE reminder_key = %s AND acked_at IS NULL", (user.get("display_name") or user["username"], reminder_key))
@@ -1108,7 +1129,7 @@ def bulk_dispatch(body: BulkIn, user=Depends(ANY_VIEWER)):
     work, screens, photos_follow = [], {}, {}
     for it in _unique_items(body):
         form = it.form
-        screen = form.viewAs if form.viewAs in DISPATCH_SCOPES else user["role"]
+        screen = _dispatch_screen(user, form.viewAs)
         screens[it.slNo] = screen
         photos_follow[it.slNo] = bool(form.photosFollow)
         missing = [label for label, v in (("Material delivery date & time", form.materialDeliveryDateTime), ("Delivered by", form.deliveredByWhom)) if not v]
@@ -1152,7 +1173,7 @@ def bulk_receiving(body: BulkIn, user=Depends(ANY_VIEWER)):
 def update_dispatch(sl_no: int, form: Form, user=Depends(ANY_VIEWER)):
     _need_edit(user, "o2d_shop_dispatch", "o2d_godown_dispatch")
     before = None
-    screen = form.viewAs if form.viewAs in DISPATCH_SCOPES else user["role"]   # the dispatch screen being worked
+    screen = _dispatch_screen(user, form.viewAs)   # the dispatch screen being worked
     if screen in ("godown_dispatch", "shop_dispatch"):
         from . import main
         try:
@@ -1176,7 +1197,7 @@ def send_pending_dispatch_alert(sl_no: int, form: Form, user=Depends(ANY_VIEWER)
     """The dispatch message of a save whose photos were uploaded afterwards (the save answered alertPending): sent now, once, with the photos."""
     _need_edit(user, "o2d_shop_dispatch", "o2d_godown_dispatch")
     from . import main
-    screen = form.viewAs if form.viewAs in DISPATCH_SCOPES else user["role"]
+    screen = _dispatch_screen(user, form.viewAs)
     try:
         order = map_order(main.get_order(sl_no, archived=None, user=user))
     except HTTPException as e:

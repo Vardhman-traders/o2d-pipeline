@@ -156,20 +156,12 @@ MENU: list[dict] = [
         "group": "Admin",
         "title": "Setup",
         "icon": "gear",
-        "note": "People, access and lists",
+        "note": "People, lists, rules and records",
         "url": "/#setup",
+        "sub": True,
         "screens": [
             (name, "/#setup/" + tab, ADMIN_ONLY)
-            for name, tab in (
-                ("Members", "members"),
-                ("Dropdown values", "lists"),
-                ("Access and permissions", "access"),
-                ("Weekly off", "schedule"),
-                ("Module settings", "modsettings"),
-                ("WhatsApp", "whatsapp"),
-                ("Order changes", "changes"),
-                ("Data", "data"),
-            )
+            for name, tab in (("People", "people"), ("Lists", "lists"), ("Rules", "rules"), ("Records", "records"))
         ],
     },
 ]
@@ -177,6 +169,7 @@ MENU: list[dict] = [
 # on Home and in Ctrl+K (staff never see it, and a locked screen opens and works as always).
 # Add an address when its screen is done.
 REDESIGNED = {"/", "/#dashboard/overview", "/#dashboard/orders", *O2D_NEW.values()}
+REDESIGNED |= {"/#setup/people", "/#setup/lists", "/#setup/rules", "/#setup/records"}
 _MODULES = {m["key"]: m for m in access.MODULES}
 
 
@@ -278,7 +271,7 @@ def _attendance(user, can) -> Iterator[tuple]:
 
 def _setup(user, can) -> Iterator[tuple]:
     if user["role"] == "admin":
-        yield access.pending_count(user)["pending"], "People asking for access", "/#setup/access"
+        yield access.pending_count(user)["pending"], "People asking for access", "/#setup/people"
         yield module_admin.masters_pending(user)["total"], "New list values to review", "/#setup/lists"
 
 

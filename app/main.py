@@ -86,14 +86,8 @@ async def security_headers(request, call_next):
 
 LOOKUPS = config.LOOKUPS  # shared with admin.py's CRUD over the same tables
 PERSON_ROLES = Literal["ready_by", "colour_making", "delivery"]
-ANY_ORDER_ROLE = auth.require_roles(*roles.ORDER_ROLES)
-# Read-only: lets admin view every order (roles.VISIBILITY["admin"] = unrestricted),
-# without touching write access - admin has no entry in EDITABLE_FIELDS, so
-# create/update stay blocked regardless of which dependency guards the route.
-# admin, cashier, accounts, cartage all get read-only order visibility (roles.VISIBILITY);
-# none of them can actually write anything (no role_field_permissions rows), so including
-# them here only ever grants viewing, whichever write endpoint this guards.
-ANY_ORDER_ROLE_OR_ADMIN = auth.require_roles(*roles.ORDER_ROLES, "admin", "cashier", "accounts", "cartage")
+# Whoever holds a page that lists orders (Setup > People). The person's role is not asked: it only decides which pages they start with.
+ORDER_VIEWER = access.require_page(*access.ORDER_PAGES)
 
 
 def date_key(d: Optional[date]) -> Optional[int]:
@@ -171,15 +165,20 @@ class NameIn(BaseModel):
         return v
 
 
-def _lookup(kind, user):
-    if kind not in LOOKUPS or not roles.can_access(user, roles.LOOKUP_ACCESS[kind]):
+def _holds_any(user, pages, edit: bool) -> bool:
+    held = access.effective_access(user)
+    return access.can_use(user, "o2d_manage") or any(p in held and (not edit or held[p] == "edit") for p in pages)
+
+
+def _lookup(kind, user, edit: bool = False):
+    if kind not in LOOKUPS or not _holds_any(user, roles.LOOKUP_ACCESS[kind], edit):
         # same answer for unknown and forbidden, so nothing is revealed
         raise HTTPException(404, "Unknown lookup")
     return LOOKUPS[kind]
 
 
 @app.get("/lookups/{kind}")
-def list_lookup(kind: str, user=Depends(ANY_ORDER_ROLE_OR_ADMIN)):
+def list_lookup(kind: str, user=Depends(ORDER_VIEWER)):
     table, key, name = _lookup(kind, user)
     with db.cursor() as cur:
         cur.execute(f"SELECT {key} AS key, {name} AS name FROM {table} ORDER BY lower({name})")
@@ -187,9 +186,9 @@ def list_lookup(kind: str, user=Depends(ANY_ORDER_ROLE_OR_ADMIN)):
 
 
 @app.post("/lookups/{kind}")
-def get_or_create_lookup(kind: str, body: NameIn, user=Depends(ANY_ORDER_ROLE_OR_ADMIN)):
+def get_or_create_lookup(kind: str, body: NameIn, user=Depends(ORDER_VIEWER)):
     """Return the existing value (matched ignoring case/spacing) or create it."""
-    table, key, name = _lookup(kind, user)
+    table, key, name = _lookup(kind, user, edit=True)
     with db.cursor() as cur:
         cur.execute(
             f"INSERT INTO {table} ({name}) VALUES (%s) "
@@ -218,13 +217,13 @@ class PersonIn(BaseModel):
         return v
 
 
-def _check_people_role(person_role, user):
-    if not roles.can_access(user, roles.PEOPLE_ACCESS[person_role]):
-        raise HTTPException(403, "Your role is not allowed to use this list")
+def _check_people_role(person_role, user, edit: bool = False):
+    if not _holds_any(user, roles.PEOPLE_ACCESS[person_role], edit):
+        raise HTTPException(403, access.NO_ACCESS_MESSAGE)
 
 
 @app.get("/people")
-def list_people(role: PERSON_ROLES, user=Depends(ANY_ORDER_ROLE_OR_ADMIN)):
+def list_people(role: PERSON_ROLES, user=Depends(ORDER_VIEWER)):
     _check_people_role(role, user)
     with db.cursor() as cur:
         cur.execute("SELECT person_key AS key, full_name, phone_number, person_role FROM dim_person "
@@ -233,8 +232,8 @@ def list_people(role: PERSON_ROLES, user=Depends(ANY_ORDER_ROLE_OR_ADMIN)):
 
 
 @app.post("/people")
-def get_or_create_person(body: PersonIn, user=Depends(ANY_ORDER_ROLE_OR_ADMIN)):
-    _check_people_role(body.person_role, user)
+def get_or_create_person(body: PersonIn, user=Depends(ORDER_VIEWER)):
+    _check_people_role(body.person_role, user, edit=True)
     with db.cursor() as cur:
         cur.execute(
             "INSERT INTO dim_person (full_name, phone_number, person_role) VALUES (%s, %s, %s) "
@@ -351,7 +350,7 @@ def _check_editable(fields: dict, user):
         allowed.add("bill_series")   # the Challan / Invoice tag goes with the submission type
     denied = sorted(set(fields) - allowed)
     if denied:
-        raise HTTPException(403, f"Your role ({user['role']}) may not set: {', '.join(denied)}")
+        raise HTTPException(403, f"Your access does not let you set: {', '.join(denied)}")
 
 
 def _check_test_dc(fields: dict, user):
@@ -394,7 +393,7 @@ def list_orders(
     archived: Optional[bool] = Query(default=None, description="admin only: True shows archived orders instead of active ones"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    user=Depends(ANY_ORDER_ROLE_OR_ADMIN),
+    user=Depends(ORDER_VIEWER),
 ):
     vis_sql, vis_params = roles.visibility(user, archived=archived)
     where, params = [vis_sql], list(vis_params)
@@ -417,7 +416,7 @@ def list_orders(
 
 
 @app.get("/orders/{sl_no}")
-def get_order(sl_no: int, archived: Optional[bool] = Query(default=None), user=Depends(ANY_ORDER_ROLE_OR_ADMIN)):
+def get_order(sl_no: int, archived: Optional[bool] = Query(default=None), user=Depends(ORDER_VIEWER)):
     vis_sql, vis_params = roles.visibility(user, archived=archived)
     with db.cursor() as cur:
         cur.execute(ORDER_SELECT + f" WHERE o.sl_no = %s AND {vis_sql}", [sl_no] + vis_params)
@@ -428,7 +427,7 @@ def get_order(sl_no: int, archived: Optional[bool] = Query(default=None), user=D
 
 
 @app.post("/orders", status_code=201)
-def create_order(body: OrderIn, user=Depends(auth.require_roles(*roles.CREATE_ORDER_ROLES))):
+def create_order(body: OrderIn, user=Depends(access.require_page("o2d_shop", "o2d_manage"))):
     return insert_order(body, user)
 
 
@@ -466,7 +465,7 @@ def insert_order(body: OrderIn, user, *, check_fields: bool = True, shop_advance
 
 @app.patch("/orders/{sl_no}")
 def update_order(sl_no: int, body: OrderPatch, archived: Optional[bool] = Query(default=None),
-                  user=Depends(ANY_ORDER_ROLE_OR_ADMIN)):
+                  user=Depends(ORDER_VIEWER)):
     return save_order(sl_no, body, archived, user, allow_closed=access.can_use(user, "o2d_manage"))
 
 

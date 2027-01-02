@@ -4,9 +4,8 @@ from . import config
 
 ORDER_ROLES = {"shop", "godown", "shop_dispatch", "godown_dispatch", "receiving"}
 # Roles with no built-in operational workflow. "No access" is the default for them,
-# not a permanent rule - admin can grant read-only visibility to any of these from
-# Setup -> Permissions (role_view_access table). "admin" itself always sees everything
-# regardless (see VISIBILITY below); "legacy" is disabled-login historical accounts,
+# not a permanent rule: an admin gives them pages in Setup > People. "admin" itself always sees everything
+# regardless (see visibility below); "legacy" is disabled-login historical accounts,
 # never assignable.
 NO_ACCESS_ROLES = {"admin", "cashier", "accounts", "cartage", "legacy",
                    # people who work in the other modules (Delegation, Purchase) and have no order screens
@@ -29,30 +28,23 @@ EDITABLE_FIELDS = {
     "receiving": _RECEIVING,
 }
 
-CREATE_ORDER_ROLES = {"shop", "admin"}
-
-# Dropdown lookups: which roles may read and add values (the dropdown they fill in).
+# Dropdown lookups: which pages may read and add values (the dropdown they fill in). An admin and "Manage orders" always may.
 LOOKUP_ACCESS = {
-    "channels": {"shop"},
-    "submission-types": {"shop"},
-    "delivery-statuses": {"godown", "shop_dispatch", "godown_dispatch"},
+    "channels": {"o2d_shop"},
+    "submission-types": {"o2d_shop"},
+    "delivery-statuses": {"o2d_godown", "o2d_shop_dispatch", "o2d_godown_dispatch"},
     # godown included so its Mat. Payment Status field (Setup -> Permissions can grant
     # payment_status_key to godown) has a list to read from, if admin turns it on.
-    "payment-statuses": {"shop_dispatch", "godown_dispatch", "godown", "receiving"},
+    "payment-statuses": {"o2d_shop_dispatch", "o2d_godown_dispatch", "o2d_godown", "o2d_receiving"},
 }
 
-# People lists (include phone numbers): which roles may read/add each kind.
+# People lists (include phone numbers): which pages may read/add each kind.
 PEOPLE_ACCESS = {
-    "ready_by": {"godown"},
-    "colour_making": {"godown"},
-    "delivery": {"shop_dispatch", "godown_dispatch"},
+    "ready_by": {"o2d_godown"},
+    "colour_making": {"o2d_godown"},
+    "delivery": {"o2d_shop_dispatch", "o2d_godown_dispatch"},
 }
 
-
-def can_access(user, allowed_roles) -> bool:
-    """True for anyone in allowed_roles, or for admin, always - admin is a
-    super-user: same powers as every operating role, on every screen."""
-    return user["role"] == "admin" or user["role"] in allowed_roles
 
 # Order visibility. Expressions use aliases: o = fact_orders, ds = dim_delivery_status,
 # st = dim_submission_type. %s is the user's user_key (repeated where needed).
@@ -102,8 +94,8 @@ def is_test_user(user):
 def visibility(user, archived=None):
     """(sql, params) restricting orders to those this user may see. Deny by default.
 
-    There is no role-level filter: admin, and anyone who holds an order page (any O2D screen or Dashboard page) or whose role was switched
-    on under Setup > View access, sees every order. Which orders a particular screen lists is that screen's rule (SCREEN_FILTERS).
+    There is no role-level filter: admin, and anyone who holds an order page (any O2D screen or Dashboard page), sees every
+    order. Which orders a particular screen lists is that screen's rule (SCREEN_FILTERS).
 
     archived: only meaningful for admin and "O2D - Manage orders" - None/False means "active only" (everyone
     else's behavior, unconditionally); True means "archived only", for the admin
@@ -125,7 +117,7 @@ def visibility(user, archived=None):
 
 
 def _sees_orders(user) -> bool:
-    if user["role"] == "admin" or config.can_view_all_orders(user["role"]):
+    if user["role"] == "admin":
         return True
     from . import access  # late: access imports this module
 

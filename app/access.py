@@ -5,7 +5,7 @@ admin-only (never listed here). Everyone else opens a page if their ROLE has it 
 unless a PERSON-level exception (user_page_access) says otherwise: allowed = true grants it, false blocks it.
 
 Opening a page is not the same as editing through it: what a person may see and change inside the O2D
-screens still follows their role's rules (roles.py and Setup > Permissions).
+screens follows the screens they hold (config.PAGE_FIELD_ROLE and Setup > Rules).
 """
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -118,6 +118,7 @@ NO_ACCESS_MESSAGE = "Access not provided for this page. Use “Request access”
 #            (default: exactly `pages`). A setting that matches no level is shown as "Custom" and is never changed.
 # view_only_ok: the pages of the area really stop saving for a person who holds them as "View only" (checked in the code of each screen).
 VIEW_ONLY_WORKS = frozenset({
+    "o2d_overview", "o2d_shop", "o2d_godown", "o2d_shop_dispatch", "o2d_godown_dispatch", "o2d_receiving",
     "o2d_cartage", "o2d_cashier", "pay_cashier", "pay_account", "pay_challan", "pay_expense", "pay_expense_manage", "pay_expense_void",
     "pay_txn_manage", "pay_expense_delete", "pay_challan_manage", "chk_mine", "chk_manage", "chk_edit", "chk_delete", "deleg_manage",
     "deleg_edit", "po_godown", "po_shop", "po_all", "decor_staff", "decor_owner", "decor_edit", "decor_all", "att_owner",
@@ -131,10 +132,11 @@ def _lv(key, label, pages, help_, core=None, within=None):
 
 AREAS: list[dict] = [
     {"key": "dashboard", "group": "Dashboard", "label": "Dashboard", "help": "The business overview and the list of all orders.", "levels": [
-        _lv("overview", "Overview", ["dashboard_overview"], "Sees the overview charts and numbers."),
-        _lv("orders", "Overview + All orders", ["dashboard_overview", "dashboard_orders"], "Also sees the list of all orders (read-only).")]},
+        _lv("overview", "Overview", ["dashboard_overview"], "Sees the charts and figures, and the orders behind them."),
+        _lv("orders", "Overview + All orders", ["dashboard_overview", "dashboard_orders"], "Also sees the list of all orders (read-only)."),
+        _lv("list", "All orders only", ["dashboard_orders"], "Sees the list of all orders (read-only), without the charts.")]},
     *[{"key": "o2d_" + s["view"], "group": "O2D", "label": s["label"] + " screen", "help": "", "levels": [
-        _lv("use", "Use", [s["page"]], "Opens the screen and does its work (what they may fill in follows the O2D field rules).")]}
+        _lv("use", "Use", [s["page"]], "Opens the screen and does its work.")]}
       for s in O2D_SCREENS if s["page"] != "o2d_overview"],
     {"key": "o2d_overview", "group": "O2D", "label": "Overview board", "help": "", "levels": [
         _lv("use", "Use", ["o2d_overview"], "Sees the board of all orders by stage.")]},
@@ -478,6 +480,33 @@ def ineffective_view_only(cur) -> list[dict]:
             for r in cur.fetchall() if r["page_key"] in PAGES and r["page_key"] not in VIEW_ONLY_WORKS]
 
 
+def what_they_see(person) -> list[dict]:
+    """The modules and screens in this person's own menu, from the menu itself: what Setup shows is what they get."""
+    from . import shell  # late: shell imports this module
+
+    return [{"title": m["title"], "screens": [s["title"] for s in m["screens"]]} for m in shell.menu_for(person) if m["key"] != "home"]
+
+
+def _comes_with(area: dict, held: dict[str, str], given: set[str]) -> str | None:
+    """"Manage orders" opens the All orders page by itself. Say so, or the Dashboard would seem given by nobody."""
+    return "Manage orders" if area["key"] == "dashboard" and "dashboard_orders" in held and "dashboard_orders" not in given else None
+
+
+@router.get("/people")
+def get_people(admin=Depends(ADMIN)):
+    """Everyone who can sign in, each with the areas they hold in words and how many differ from their role."""
+    with db.cursor() as cur:
+        cur.execute("SELECT user_key, username, display_name, role, must_change_password, (password_hash = %s) AS disabled "
+                    "FROM dim_user WHERE deleted_at IS NULL ORDER BY lower(display_name)", (auth.DISABLED_HASH,))
+        people = cur.fetchall()
+        role_held = _role_held(cur)
+    for p in people:
+        mine, theirs = effective_access(p), role_held.get(p["role"], {})
+        p["different"] = 0 if p["role"] == "admin" else sum(
+            detect_level(a, mine) != detect_level(a, theirs) and not _comes_with(a, mine, set(theirs)) for a in AREAS)
+    return people
+
+
 @router.get("/areas")
 def get_areas(admin=Depends(ADMIN)):
     """The areas with their levels, and for every role the level it holds in each area (none / a level / custom)."""
@@ -485,7 +514,8 @@ def get_areas(admin=Depends(ADMIN)):
         held = _role_held(cur)
         warn = ineffective_view_only(cur)
     cells = {role: {a["key"]: detect_level(a, held.get(role, {})) for a in AREAS} for role in MATRIX_ROLES}
-    return {"areas": [_area_json(a) for a in AREAS], "roles": MATRIX_ROLES, "cells": cells, "ineffective_view_only": warn}
+    return {"areas": [_area_json(a) for a in AREAS], "roles": MATRIX_ROLES, "cells": cells, "ineffective_view_only": warn,
+            "sees": {role: what_they_see({"role": role, "user_key": 0}) for role in MATRIX_ROLES}}
 
 
 class AreaRoleIn(BaseModel):
@@ -531,8 +561,9 @@ def get_areas_for_user(user_key: int, admin=Depends(ADMIN)):
     role_held = held_roles.get(person["role"], {})
     out = {}
     for a in AREAS:
-        out[a["key"]] = {"effective": detect_level(a, mine), "role": detect_level(a, role_held), "exception": bool(exc & area_pages(a))}
-    return {"user": {k: person[k] for k in ("user_key", "username", "display_name", "role")}, "areas": out}
+        out[a["key"]] = {"comes_with": _comes_with(a, mine, exc | set(role_held)), "effective": detect_level(a, mine), "role": detect_level(a, role_held), "exception": bool(exc & area_pages(a))}
+    return {"user": {k: person[k] for k in ("user_key", "username", "display_name", "role")}, "areas": out,
+            "sees": what_they_see(person)}
 
 
 class AreaUserIn(BaseModel):
@@ -574,12 +605,12 @@ def set_area_for_user(user_key: int, body: AreaUserIn, admin=Depends(ADMIN)):
                                 (user_key, page, admin["user_key"]))
         _audit(cur, admin, "access.user_level", f"{person['username']}:{body.area}", {"level": body.level, "view_only": body.view_only})
     mine = effective_access({"user_key": user_key, "role": person["role"]})
-    return {"ok": True, "effective": detect_level(area, mine)}
+    return {"ok": True, "effective": detect_level(area, mine), "sees": what_they_see(person)}
 
 
 def snapshot_all() -> dict:
     """Everything that decides what each person may do, as plain data - taken before and after a change and compared, to prove
-    nothing was relaxed or tightened: the pages they hold (and as View only?), the order fields they may edit, whether they see all orders."""
+    nothing was relaxed or tightened: the pages they hold (and as View only?) and the order fields they may edit."""
     from . import config
     with db.cursor() as cur:
         cur.execute("SELECT user_key, username, role FROM dim_user WHERE deleted_at IS NULL ORDER BY username")
@@ -588,9 +619,16 @@ def snapshot_all() -> dict:
     for u in people:
         user = {"user_key": u["user_key"], "username": u["username"], "role": u["role"]}
         out[u["username"]] = {"role": u["role"], "pages": dict(sorted(effective_access(user).items())),
-                              "order_fields": sorted(config.editable_fields_for_user(user)),
-                              "sees_all_orders": bool(config.can_view_all_orders(u["role"]))}
+                              "order_fields": sorted(config.editable_fields_for_user(user))}
     return out
+
+
+def level_with(person, page_key: str) -> tuple[dict, dict | None]:
+    """The area of a page, and the smallest level that gives this person the page without taking away anything they hold there."""
+    area = next(a for a in AREAS if page_key in area_pages(a))
+    wanted = {p for p in effective_access(person) if p in area_pages(area)} | {page_key}
+    fits = [lv for lv in area["levels"] if wanted <= set(lv["pages"])]
+    return area, min(fits, key=lambda lv: len(lv["pages"])) if fits else None
 
 
 @router.get("/requests")
@@ -607,6 +645,9 @@ def list_requests(status: str = "pending", admin=Depends(ADMIN)):
         rows = cur.fetchall()
     for r in rows:
         r["page_label"] = PAGES.get(r["page_key"], ("", r["page_key"]))[1]
+        if r["status"] == "pending" and r["page_key"] in PAGES:      # what pressing Approve would give, in the words of Setup > People
+            area, level = level_with(r, r["page_key"])
+            r["gives"] = f"{area['label']}: {level['label']}" if level else r["page_label"]
     return rows
 
 
@@ -624,7 +665,7 @@ class DecisionIn(BaseModel):
 
 def _decide(request_key: int, admin, approve: bool, note: str | None):
     with db.cursor() as cur:
-        cur.execute("SELECT r.*, u.username FROM access_request r JOIN dim_user u ON u.user_key = r.user_key "
+        cur.execute("SELECT r.*, u.username, u.role FROM access_request r JOIN dim_user u ON u.user_key = r.user_key "
                     "WHERE r.request_key = %s FOR UPDATE OF r", (request_key,))
         req = cur.fetchone()
         if not req:
@@ -635,11 +676,16 @@ def _decide(request_key: int, admin, approve: bool, note: str | None):
                     "decision_note = %s WHERE request_key = %s",
                     ("approved" if approve else "rejected", admin["user_key"],
                      (note or "").strip() or None, request_key))
-        if approve:  # the person gets the page; their colleagues in the same role do not
-            cur.execute("INSERT INTO user_page_access (user_key, page_key, allowed, view_only, set_by_user_key) "
-                        "VALUES (%s, %s, TRUE, FALSE, %s) ON CONFLICT (user_key, page_key) DO UPDATE "
-                        "SET allowed = TRUE, view_only = FALSE, set_by_user_key = EXCLUDED.set_by_user_key, set_at = now()",
-                        (req["user_key"], req["page_key"], admin["user_key"]))
+        if approve:  # the person gets it; their colleagues in the same role do not
+            if req["page_key"] not in PAGES:
+                raise HTTPException(410, "That page no longer exists. Decline the request.")
+            _, level = level_with(req, req["page_key"])
+            held = effective_access(req)
+            for page in [p for p in (level["pages"] if level else [req["page_key"]]) if held.get(p) != "edit"]:
+                cur.execute("INSERT INTO user_page_access (user_key, page_key, allowed, view_only, set_by_user_key) "
+                            "VALUES (%s, %s, TRUE, FALSE, %s) ON CONFLICT (user_key, page_key) DO UPDATE "
+                            "SET allowed = TRUE, view_only = FALSE, set_by_user_key = EXCLUDED.set_by_user_key, set_at = now()",
+                            (req["user_key"], page, admin["user_key"]))
         action = "access.approve" if approve else "access.reject"
         _audit(cur, admin, action, f"{req['username']}:{req['page_key']}",
                {"request_key": request_key, "reason": req["reason"], "note": note})
